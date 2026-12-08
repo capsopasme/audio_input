@@ -158,4 +158,22 @@
     <string name="about_licenses">开源许可</string>
     <string name="licenses_text">离线语音输入 — LGPL-2.1-or-later（识别部分的集成代码源自 fcitx5-android，LGPL-2.1-or-later）。\n\nsherpa-onnx — Apache-2.0\nONNX Runtime — MIT\nTEN VAD（Powered by ten-vad）— Apache-2.0 附加声网（Agora）条款；含源自 LPCNet 的代码 — BSD-2-Clause / BSD-3-Clause，© Mozilla、Jean-Marc Valin、Xiph.Org Foundation、Mark Borgerding\n高通 AI Engine Direct（QNN）运行库 — 高通许可，按 sherpa-onnx 提供的版本分发\nAndroidX、Material Components、Material 图标 — Apache-2.0\n\n模型单独下载，沿用各自的许可：SenseVoice — FunASR 模型许可；Qwen3-ASR — Apache-2.0。</string>
     <string name="perm_switch_ime">切换输入法</string>
+    <!-- 中→英（助手 App 的离线翻译） -->
+    <string name="panel_translate">中→英</string>
+    <string name="panel_translate_desc">把说的中文翻译成英文上屏</string>
+    <string name="panel_translate_on_desc">正在翻译成英文，点击关闭</string>
+    <string name="status_translating">翻译中…</string>
+    <string name="status_listening_translate">正在聆听 · %1$s · 译为英文</string>
+    <string name="status_translate_on">中→英 已开启：说中文，上屏英文</string>
+    <string name="status_translate_off">中→英 已关闭</string>
+    <string name="status_translate_checking">正在检查助手的翻译…</string>
+    <string name="status_translate_need_assistant">中→英 需要安装助手 App（capsopasme/Assistant）并下载翻译模型</string>
+    <string name="status_translate_unavailable">中→英 不可用：%1$s</string>
+    <string name="status_translate_failed">翻译失败，已上屏中文原文</string>
+    <string name="status_translate_dropped">输入框已切换，还在翻译的句子没有上屏</string>
+    <string name="cat_translate">翻译</string>
+    <string name="pref_translate_button">中→英 按钮</string>
+    <string name="pref_translate_button_summary">说中文，上屏英文。由助手 App 离线翻译（安装了助手才显示）</string>
+    <string name="pref_translate_remember">保持 中→英 开启</string>
+    <string name="pref_translate_remember_summary">关闭时，收起键盘后 中→英 自动关闭</string>
 </resources>

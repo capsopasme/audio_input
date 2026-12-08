@@ -158,4 +158,22 @@
     <string name="about_licenses">Open source licenses</string>
     <string name="licenses_text">Audio Input — LGPL-2.1-or-later (the recognizer integration is derived from fcitx5-android, LGPL-2.1-or-later).\n\nsherpa-onnx — Apache-2.0\nONNX Runtime — MIT\nTEN VAD (Powered by ten-vad) — Apache-2.0 with additional conditions by Agora; contains code derived from LPCNet — BSD-2-Clause / BSD-3-Clause, © Mozilla, Jean-Marc Valin, Xiph.Org Foundation, Mark Borgerding\nQualcomm AI Engine Direct (QNN) runtime — Qualcomm license, redistributed as provided by sherpa-onnx\nAndroidX, Material Components, Material icons — Apache-2.0\n\nModels are downloaded separately and keep their own licenses: SenseVoice — FunASR model license; Qwen3-ASR — Apache-2.0.</string>
     <string name="perm_switch_ime">Switch input method</string>
+    <!-- 中→英 (the assistant app's offline translator) -->
+    <string name="panel_translate">中→英</string>
+    <string name="panel_translate_desc">Translate dictated Chinese into English</string>
+    <string name="panel_translate_on_desc">Translating into English, tap to turn off</string>
+    <string name="status_translating">Translating…</string>
+    <string name="status_listening_translate">Listening · %1$s · into English</string>
+    <string name="status_translate_on">中→英 on: speak Chinese, English is typed</string>
+    <string name="status_translate_off">中→英 off</string>
+    <string name="status_translate_checking">Checking the assistant\'s translator…</string>
+    <string name="status_translate_need_assistant">中→英 needs the Assistant app (capsopasme/Assistant) with its translation model</string>
+    <string name="status_translate_unavailable">中→英 unavailable: %1$s</string>
+    <string name="status_translate_failed">Translation failed, the Chinese was typed instead</string>
+    <string name="status_translate_dropped">The text field changed, sentences still being translated were not typed</string>
+    <string name="cat_translate">Translation</string>
+    <string name="pref_translate_button">中→英 button</string>
+    <string name="pref_translate_button_summary">Dictate Chinese, type English. Translated offline by the Assistant app (shown only when it is installed)</string>
+    <string name="pref_translate_remember">Keep 中→英 on</string>
+    <string name="pref_translate_remember_summary">Off: 中→英 turns off when the keyboard closes</string>
 </resources>

@@ -127,6 +127,24 @@
 
     <PreferenceCategory
         app:iconSpaceReserved="false"
+        app:title="@string/cat_translate">
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="translate_button"
+            app:summary="@string/pref_translate_button_summary"
+            app:title="@string/pref_translate_button" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:dependency="translate_button"
+            app:iconSpaceReserved="false"
+            app:key="translate_remember"
+            app:summary="@string/pref_translate_remember_summary"
+            app:title="@string/pref_translate_remember" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        app:iconSpaceReserved="false"
         app:title="@string/cat_appearance">
         <SwitchPreferenceCompat
             app:defaultValue="true"

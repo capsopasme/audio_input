@@ -22,6 +22,9 @@ import io.github.capsopasme.audioinput.asr.VoiceClient
 import io.github.capsopasme.audioinput.settings.PermissionActivity
 import io.github.capsopasme.audioinput.settings.Prefs
 import io.github.capsopasme.audioinput.settings.SettingsActivity
+import io.github.capsopasme.audioinput.translate.TranslateClient
+import io.github.capsopasme.audioinput.translate.TranslateProtocol
+import io.github.capsopasme.audioinput.translate.TranslationQueue
 
 /**
  * One dictation session at a time, driven by the input method's lifecycle. Main thread only.
@@ -33,6 +36,10 @@ import io.github.capsopasme.audioinput.settings.SettingsActivity
  * Everything the panel shows is kept here, so a re-created view (rotation, dark mode) shows the
  * same state. Recording happens in this process (it has the microphone while the keyboard is
  * visible), recognition in the `:voice` process.
+ *
+ * With 中→英 on, each recognized sentence goes to the assistant's offline translator instead of
+ * straight into the editor ([TranslationQueue]: committed in spoken order, the original Chinese
+ * when a translation fails, nothing when the editor changed meanwhile).
  */
 class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions {
 
@@ -86,6 +93,48 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     @Volatile
     private var shownLevel = -1
 
+    // --- 中→英 ---
+    /** new sentences are translated */
+    private var translateOn = prefs.translateRemember && prefs.translateOn
+    /** the button is shown: enabled in the settings and the assistant is installed */
+    private var translateAvailable = false
+
+    private val translator: TranslateClient = TranslateClient(ctx, object : TranslateClient.Listener {
+        override fun onTranslated(id: Int, text: String) {
+            translations.onResult(id, text)
+            afterTranslation()
+        }
+
+        override fun onTranslateFailed(id: Int, status: String, message: String) {
+            translations.onFailed(id)
+            if (status in PERMANENT_FAILURES) {
+                // not going to work for the next sentence either: switch off, say why
+                setTranslateOn(false)
+                this@VoiceController.status =
+                    if (message.isNotEmpty()) ctx.getString(R.string.status_translate_unavailable, message)
+                    else ctx.getString(R.string.status_translate_need_assistant)
+            }
+            afterTranslation()
+        }
+    })
+
+    private val translations = TranslationQueue(object : TranslationQueue.Sink {
+        override fun send(id: Int, text: String) = translator.translate(id, text, "en", "zh")
+
+        override fun cancel(id: Int) = translator.cancel(id)
+
+        override fun commit(text: String, translated: Boolean) {
+            val ic = service.currentInputConnection
+            if (service.editorGeneration != transcriptEditor || ic == null) {
+                droppedResult = true
+                status = ctx.getString(R.string.status_translate_dropped)
+                return
+            }
+            commitRecognized(ic, if (translated) TranslationQueue.englishText(text) else text)
+            if (!translated) status = ctx.getString(R.string.status_translate_failed)
+        }
+    })
+
     private val clientListener: VoiceClient.Listener = object : VoiceClient.Listener {
         override fun onLoading() {
             // Only while waiting for the session to start. Stopped meanwhile (Finishing): the
@@ -130,7 +179,15 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
                 render()
                 return
             }
-            commitRecognized(ic, text)
+            if (translateOn) {
+                val t = text.trim()
+                if (t.isNotEmpty()) {
+                    if (t.any { isHan(it) }) translations.add(t) else translations.addVerbatim(t)
+                    if (!translations.isEmpty) status = ctx.getString(R.string.status_translating)
+                }
+            } else {
+                commitRecognized(ic, text)
+            }
             render()
         }
 
@@ -227,12 +284,18 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         updateEnterKey(info)
         val editor = service.editorGeneration
         if (editor != transcriptEditor) {
+            if (!translations.isEmpty) {
+                translations.clear()
+                status = ctx.getString(R.string.status_translate_dropped)
+            }
             transcriptEditor = editor
             committed.setLength(0)
             partial = ""
             undoStack.clear()
             autoStartPending = true
         }
+        translateAvailable = prefs.translateButton && translator.installed
+        if (!translateAvailable) translateOn = false
         passwordField = isPassword(info)
         val autoStart = autoStartPending && prefs.autoStart
         autoStartPending = false
@@ -292,6 +355,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         visible = false
         autoStartPending = true
         startWhenIdle = false
+        // 中→英 is for this conversation unless the settings keep it (sentences in flight still land)
+        if (!prefs.translateRemember) translateOn = false
         // the keyboard was hidden while listening: release the microphone
         if (state == State.Loading || state == State.Listening) stopListening()
         // don't keep the recognizer process (and its model) pinned while nobody types
@@ -304,6 +369,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         focus.abandon()
         client.cancel()
         client.unbind()
+        translations.clear()
+        translator.close()
         panel = null
     }
 
@@ -327,6 +394,7 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     private fun preload() {
         if (state != State.Idle) return
         client.preload(prefs.model, prefs.language, prefs.itn, prefs.silenceMs, NpuHealth.avoidQnn)
+        if (translateOn) translator.preload()
     }
 
     private fun startListening() {
@@ -406,11 +474,16 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         state = State.Idle
         partial = ""
         silentInput = false
-        if (switchAfterFinish) {
+        // leaving once the last sentence has landed (translations included)
+        if (switchAfterFinish && translations.isEmpty) {
             switchAfterFinish = false
             main.removeCallbacks(switchTimeout)
             // after the caller has finished updating the state
             main.post { doSwitchBack() }
+        } else if (switchAfterFinish) {
+            // the last sentence went to translation: give that its own time
+            main.removeCallbacks(switchTimeout)
+            main.postDelayed(switchTimeout, SWITCH_WAIT_TRANSLATE_MS)
         }
     }
 
@@ -460,12 +533,14 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         override fun run() {
             if (visible) return
             if (state == State.Loading || state == State.Listening) return
-            if (state == State.Finishing) {
-                // the final decode is still running, unbinding now would throw its result away
+            if (state == State.Finishing || !translations.isEmpty) {
+                // the final decode / a translation is still running, unbinding now would throw
+                // its result away
                 main.postDelayed(this, IDLE_UNBIND_DELAY_MS)
                 return
             }
             client.unbind()
+            translator.unbind()
         }
     }
 
@@ -475,8 +550,69 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     }
 
     private fun updateListeningStatus() {
-        status = if (silentInput) ctx.getString(R.string.status_silent_input)
-        else ctx.getString(R.string.status_listening, backendLabel)
+        status = when {
+            silentInput -> ctx.getString(R.string.status_silent_input)
+            translateOn -> ctx.getString(R.string.status_listening_translate, backendLabel)
+            else -> ctx.getString(R.string.status_listening, backendLabel)
+        }
+    }
+
+    // --- 中→英 -----------------------------------------------------------------------------------
+
+    private fun isHan(c: Char): Boolean {
+        val b = Character.UnicodeBlock.of(c)
+        return b == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+            b == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+            b == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS
+    }
+
+    private fun setTranslateOn(on: Boolean) {
+        translateOn = on
+        if (prefs.translateRemember) prefs.translateOn = on
+    }
+
+    /** a translation landed or failed: show it, and leave if a switch was waiting for it */
+    private fun afterTranslation() {
+        if (translations.isEmpty && status == ctx.getString(R.string.status_translating)) {
+            if (state == State.Listening) updateListeningStatus() else status = ctx.getString(R.string.status_idle)
+        }
+        render()
+        if (switchAfterFinish && state == State.Idle && translations.isEmpty) {
+            switchAfterFinish = false
+            main.removeCallbacks(switchTimeout)
+            doSwitchBack()
+        }
+    }
+
+    override fun onTranslateToggle() {
+        haptic()
+        if (translateOn) {
+            setTranslateOn(false)
+            status = ctx.getString(R.string.status_translate_off)
+            if (state == State.Listening) updateListeningStatus()
+            render()
+            return
+        }
+        if (!translator.installed) {
+            translateAvailable = false
+            status = ctx.getString(R.string.status_translate_need_assistant)
+            render()
+            return
+        }
+        status = ctx.getString(R.string.status_translate_checking)
+        render()
+        translator.queryStatus { ok, reason ->
+            if (ok) {
+                setTranslateOn(true)
+                translator.preload()
+                status = ctx.getString(R.string.status_translate_on)
+                if (state == State.Listening) updateListeningStatus()
+            } else {
+                status = if (reason.isNotEmpty()) ctx.getString(R.string.status_translate_unavailable, reason)
+                else ctx.getString(R.string.status_translate_need_assistant)
+            }
+            render()
+        }
     }
 
     // --- text ------------------------------------------------------------------------------------
@@ -632,6 +768,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     private val switchTimeout = Runnable {
         if (switchAfterFinish) {
             switchAfterFinish = false
+            // can't wait any longer: what is still being translated goes in as it was said
+            translations.failAll()
             doSwitchBack()
         }
     }
@@ -639,24 +777,23 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     private fun switchBack() {
         // leaving: a restart queued for another field must not open the microphone on the way out
         startWhenIdle = false
-        if (state == State.Finishing && switchAfterFinish) {
+        if (switchAfterFinish) {
             // tapped again while waiting: the user would rather not wait
             switchAfterFinish = false
             main.removeCallbacks(switchTimeout)
+            translations.failAll()
             doSwitchBack()
             return
         }
         if (state == State.Loading || state == State.Listening) stopListening()
-        if (state == State.Finishing) {
+        if (state == State.Finishing || !translations.isEmpty) {
             // Switching away destroys this input method right away, which would throw away the
-            // sentence still being decoded. Let it land in the editor first (a slow model needs
-            // longer for a long sentence; tapping again switches at once).
+            // sentence still being decoded or translated. Let it land in the editor first (a slow
+            // model needs longer for a long sentence; tapping again switches at once).
             switchAfterFinish = true
             main.removeCallbacks(switchTimeout)
-            main.postDelayed(
-                switchTimeout,
-                if (sessionModel.fastEnoughForPartial) SWITCH_WAIT_MS else SWITCH_WAIT_SLOW_MS
-            )
+            val wait = if (sessionModel.fastEnoughForPartial) SWITCH_WAIT_MS else SWITCH_WAIT_SLOW_MS
+            main.postDelayed(switchTimeout, if (translations.isEmpty) wait else maxOf(wait, SWITCH_WAIT_TRANSLATE_MS))
             return
         }
         doSwitchBack()
@@ -724,13 +861,21 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         )
         p.setUndoEnabled(undoStack.isNotEmpty())
         p.setEnterIcon(enterIcon, ctx.getString(enterDesc))
-        p.showTranscript(committed, partial)
+        p.setTranslate(translateAvailable, translateOn)
+        p.showTranscript(committed, shownPartial())
     }
 
     private fun renderTranscript() {
         val p = panel ?: return
-        p.showTranscript(committed, partial)
+        p.showTranscript(committed, shownPartial())
         p.setUndoEnabled(undoStack.isNotEmpty())
+    }
+
+    /** the sentence being recognized, after the ones still being translated ("…→") */
+    private fun shownPartial(): String {
+        val waiting = translations.waitingSources
+        if (waiting.isEmpty()) return partial
+        return waiting.joinToString("") { "$it→… " } + partial
     }
 
     companion object {
@@ -740,6 +885,13 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         private const val MAX_TRANSCRIPT = 4_000
         private const val SWITCH_WAIT_MS = 4_000L
         private const val SWITCH_WAIT_SLOW_MS = 12_000L
+        private const val SWITCH_WAIT_TRANSLATE_MS = 10_000L
+
+        /** translation failures that the next sentence would run into as well */
+        private val PERMANENT_FAILURES = setOf(
+            TranslateProtocol.STATUS_NO_MODEL, TranslateProtocol.STATUS_DISABLED,
+            TranslateProtocol.STATUS_REFUSED, "not_installed",
+        )
 
         fun isPassword(info: EditorInfo): Boolean {
             val cls = info.inputType and EditorInfo.TYPE_MASK_CLASS

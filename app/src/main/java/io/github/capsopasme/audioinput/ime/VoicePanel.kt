@@ -37,9 +37,9 @@ import kotlin.math.sqrt
  * The voice keyboard, built with plain framework views (fast to create, nothing to inflate):
  *
  * ```
- *  [⌨]          status line            [⚙]
+ *  [⌨]          status line     [中→英] [⚙]
  *  ┌────────────── live transcript ──────────────┐
- *  [ ，][ 。][ ？][ ！][ 、][ ：]
+ *  [ ，][ 。][ ？][ ！][ 、][ ：]      (English punctuation while 中→英 is on)
  *  [↶] [⌫]         ( 🎤 )         [␣] [↵]
  * ```
  */
@@ -63,6 +63,7 @@ class VoicePanel(
         fun onSwitchImeLongPress()
         fun onSettings()
         fun onAction()
+        fun onTranslateToggle()
     }
 
     var actions: Actions? = null
@@ -125,6 +126,19 @@ class VoicePanel(
         ellipsize = TextUtils.TruncateAt.END
     }
 
+    /** 中→英: dictate Chinese, commit English (the assistant's offline translator) */
+    private val translateButton = TextView(ctx).apply {
+        text = ctx.getString(R.string.panel_translate)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), 0, dp(10), 0)
+        isClickable = true
+        isFocusable = false
+        contentDescription = ctx.getString(R.string.panel_translate_desc)
+        visibility = View.GONE
+        setOnClickListener { actions?.onTranslateToggle() }
+    }
+
     private val topBar = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -132,6 +146,9 @@ class VoicePanel(
         addView(switchImeButton, LinearLayout.LayoutParams(dp(40), dp(40)))
         addView(statusText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             setMargins(dp(4), 0, dp(4), 0)
+        })
+        addView(translateButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply {
+            marginEnd = dp(4)
         })
         addView(settingsButton, LinearLayout.LayoutParams(dp(40), dp(40)))
     }
@@ -166,20 +183,25 @@ class VoicePanel(
 
     // --- punctuation row -------------------------------------------------------------------------
 
+    private var punctuation = PUNCTUATION
+
+    private val punctuationKeys = PUNCTUATION.indices.map { i ->
+        TextView(ctx).apply {
+            text = PUNCTUATION[i]
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.CENTER
+            val bg = roundRect(keyBg, 8)
+            background = RippleDrawable(ripple, bg, bg)
+            isClickable = true
+            setOnClickListener { actions?.onPunctuation(punctuation[i]) }
+        }
+    }
+
     private val punctuationRow = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         setPadding(dp(8), dp(2), dp(8), dp(2))
-        for (p in PUNCTUATION) {
-            val key = TextView(ctx).apply {
-                text = p
-                setTextColor(textPrimary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                gravity = Gravity.CENTER
-                val bg = roundRect(keyBg, 8)
-                background = RippleDrawable(ripple, bg, bg)
-                isClickable = true
-                setOnClickListener { actions?.onPunctuation(p) }
-            }
+        for (key in punctuationKeys) {
             addView(key, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
         visibility = if (showPunctuation) View.VISIBLE else View.GONE
@@ -333,6 +355,24 @@ class VoicePanel(
         if (state != MicState.Listening) setLevelStep(0)
     }
 
+    private var shownTranslate: Pair<Boolean, Boolean>? = null
+
+    /** the 中→英 button ([available]: shown at all) and whether it is on (English punctuation then) */
+    fun setTranslate(available: Boolean, on: Boolean) {
+        if (shownTranslate == available to on) return
+        shownTranslate = available to on
+        translateButton.visibility = if (available) View.VISIBLE else View.GONE
+        translateButton.isSelected = on
+        translateButton.setTextColor(if (on) onAccent else textSecondary)
+        val bg = roundRect(if (on) accent else keyBg, 16)
+        translateButton.background = RippleDrawable(ripple, bg, bg)
+        translateButton.contentDescription = ctx.getString(
+            if (on) R.string.panel_translate_on_desc else R.string.panel_translate_desc
+        )
+        punctuation = if (on) PUNCTUATION_EN else PUNCTUATION
+        punctuationKeys.forEachIndexed { i, key -> key.text = punctuation[i] }
+    }
+
     fun setUndoEnabled(enabled: Boolean) {
         undoButton.isEnabled = enabled
         undoButton.alpha = if (enabled) 1f else 0.4f
@@ -439,6 +479,9 @@ class VoicePanel(
         private const val REPEAT_MIN_MS = 35L
 
         val PUNCTUATION = listOf("，", "。", "？", "！", "、", "：")
+
+        /** while 中→英 is on: what English needs (same count as [PUNCTUATION]) */
+        val PUNCTUATION_EN = listOf(",", ".", "?", "!", "'", ":")
 
         /** below this RMS the room is considered silent, so background noise doesn't flicker */
         private const val NOISE_FLOOR = 0.012f
