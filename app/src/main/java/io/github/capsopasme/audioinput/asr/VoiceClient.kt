@@ -33,7 +33,16 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
         fun onReady(backend: String, fallback: Boolean, loadMillis: Long) {}
         fun onPartial(text: String) {}
         fun onFinal(text: String) {}
+
+        /** with the language and audio event the model detected ("" if it doesn't tell) */
+        fun onFinal(text: String, lang: String, event: String) = onFinal(text)
         fun onError(message: String) {}
+
+        /** @param reason [P.REASON_PREEMPTED] when another session took over, else "" */
+        fun onError(message: String, reason: String) = onError(message)
+
+        /** a low-priority session that gave way may start again ([P.EVT_PREEMPT_ENDED]) */
+        fun onPreemptEnded() {}
 
         /** @param autoStopped the recognizer ended the session because nobody spoke for a while */
         fun onDone(autoStopped: Boolean) {}
@@ -155,6 +164,8 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
         silenceMs: Int,
         idleStopMs: Int,
         avoidQnn: Boolean,
+        lowPriority: Boolean = false,
+        maxSegmentMs: Int = 0,
     ): Int {
         if (!bindOrFail()) return 0
         activeSession = nextSessionId()
@@ -166,6 +177,8 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
             putInt(P.KEY_SILENCE_MS, silenceMs)
             putInt(P.KEY_IDLE_STOP_MS, idleStopMs)
             putBoolean(P.KEY_AVOID_QNN, avoidQnn)
+            if (lowPriority) putBoolean(P.KEY_LOW_PRIORITY, true)
+            if (maxSegmentMs > 0) putInt(P.KEY_MAX_SEGMENT_MS, maxSegmentMs)
         }
         return activeSession
     }
@@ -314,6 +327,11 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
     }
 
     private fun handleEvent(msg: Message) {
+        if (msg.what == P.EVT_PREEMPT_ENDED) {
+            // about a session that already ended; only of interest while no other one runs
+            if (activeSession == 0) listener.onPreemptEnded()
+            return
+        }
         if (msg.arg1 != activeSession || activeSession == 0) return
         val d = msg.data
         when (msg.what) {
@@ -322,10 +340,12 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
                 d.getString(P.KEY_BACKEND) ?: "", d.getBoolean(P.KEY_FALLBACK), d.getLong(P.KEY_LOAD_MS)
             )
             P.EVT_PARTIAL -> listener.onPartial(d.getString(P.KEY_TEXT) ?: "")
-            P.EVT_FINAL -> listener.onFinal(d.getString(P.KEY_TEXT) ?: "")
+            P.EVT_FINAL -> listener.onFinal(
+                d.getString(P.KEY_TEXT) ?: "", d.getString(P.KEY_LANG) ?: "", d.getString(P.KEY_EVENT) ?: ""
+            )
             P.EVT_ERROR -> {
                 activeSession = 0
-                listener.onError(d.getString(P.KEY_MESSAGE) ?: "")
+                listener.onError(d.getString(P.KEY_MESSAGE) ?: "", d.getString(P.KEY_REASON) ?: "")
             }
             P.EVT_DONE -> {
                 activeSession = 0

@@ -41,6 +41,17 @@ class Prefs private constructor(val sp: SharedPreferences) {
     val pauseMedia get() = sp.getBoolean(KEY_PAUSE_MEDIA, false)
     val panelHeightDp get() = sp.getInt(KEY_PANEL_HEIGHT, 250).coerceIn(180, 400)
 
+    /** show the 中→英 button (it only appears when the assistant app is installed) */
+    val translateButton get() = sp.getBoolean(KEY_TRANSLATE_BUTTON, true)
+
+    /** 中→英 stays on across text fields and keyboard sessions */
+    val translateRemember get() = sp.getBoolean(KEY_TRANSLATE_REMEMBER, false)
+
+    /** last state of 中→英, kept only with [translateRemember] */
+    var translateOn: Boolean
+        get() = sp.getBoolean(KEY_TRANSLATE_ON, false)
+        set(value) = sp.edit().putBoolean(KEY_TRANSLATE_ON, value).apply()
+
     val downloadPrefix: String
         get() = sp.getString(KEY_DOWNLOAD_PREFIX, "") ?: ""
 
@@ -59,6 +70,9 @@ class Prefs private constructor(val sp: SharedPreferences) {
         const val KEY_PAUSE_MEDIA = "pause_media"
         const val KEY_PANEL_HEIGHT = "panel_height_dp"
         const val KEY_DOWNLOAD_PREFIX = "download_prefix"
+        const val KEY_TRANSLATE_BUTTON = "translate_button"
+        const val KEY_TRANSLATE_REMEMBER = "translate_remember"
+        const val KEY_TRANSLATE_ON = "translate_on"
 
         @Volatile
         private var instance: Prefs? = null

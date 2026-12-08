@@ -48,14 +48,20 @@ class VoiceEngine private constructor(
     val isFallback: Boolean
         get() = model != key.model
 
+    /** text (trimmed), language and audio event ("" when the model doesn't tell, e.g. Qwen3-ASR) */
+    data class Recognized(val text: String, val lang: String, val event: String)
+
     /** @return recognized text, trimmed */
-    fun recognize(samples: FloatArray): String {
-        if (samples.isEmpty()) return ""
+    fun recognize(samples: FloatArray): String = recognizeDetailed(samples).text
+
+    fun recognizeDetailed(samples: FloatArray): Recognized {
+        if (samples.isEmpty()) return EMPTY
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, VoiceProtocol.SAMPLE_RATE)
             recognizer.decode(stream)
-            return recognizer.getResult(stream).text.trim()
+            val r = recognizer.getResult(stream)
+            return Recognized(r.text.trim(), tag(r.lang), tag(r.event))
         } finally {
             stream.release()
         }
@@ -67,6 +73,11 @@ class VoiceEngine private constructor(
 
     companion object {
         private const val TAG = "VoiceEngine"
+
+        private val EMPTY = Recognized("", "", "")
+
+        /** SenseVoice writes its tags as <|zh|>, <|BGM|>: just the name */
+        private fun tag(s: String?): String = s.orEmpty().removePrefix("<|").removeSuffix("|>").trim()
 
         @Volatile
         private var adspPathSet = false

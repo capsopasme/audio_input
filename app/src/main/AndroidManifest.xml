@@ -20,6 +20,12 @@
         android:label="@string/perm_switch_ime"
         android:protectionLevel="signature" />
 
+    <!-- the companion assistant app (capsopasme/Assistant), whose offline translator 中→英 uses -->
+    <queries>
+        <package android:name="io.github.capsopasme.assistant" />
+        <package android:name="io.github.capsopasme.assistant.debug" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"

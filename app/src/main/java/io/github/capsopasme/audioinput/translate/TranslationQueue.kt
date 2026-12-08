@@ -1,0 +1,121 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ * SPDX-FileCopyrightText: Copyright 2026 capsopasme
+ */
+package io.github.capsopasme.audioinput.translate
+
+/**
+ * Dictated sentences on their way through translation, committed strictly in the order they were
+ * spoken: a sentence that is translated sooner than the one before it waits for it. A sentence
+ * whose translation failed is committed as it was recognized (nothing dictated is ever lost).
+ * Pure logic, main thread only.
+ */
+class TranslationQueue(private val sink: Sink) {
+
+    interface Sink {
+        /** ask for the translation of [text]; the answer comes back with [id] */
+        fun send(id: Int, text: String)
+
+        /** the request [id] is no longer needed */
+        fun cancel(id: Int)
+
+        /** put [text] into the editor ([translated] false: the original, translation failed) */
+        fun commit(text: String, translated: Boolean)
+    }
+
+    private class Item(val id: Int, val source: String) {
+        var result: String? = null
+        var failed = false
+    }
+
+    private val items = ArrayDeque<Item>()
+    private var nextId = 1
+
+    /** sentences sent and not committed yet */
+    val pending: Int get() = items.size
+
+    val isEmpty: Boolean get() = items.isEmpty()
+
+    /** the sources still waiting, oldest first (shown dimmed while they are being translated) */
+    val waitingSources: List<String> get() = items.map { it.source }
+
+    /** a sentence that needs no translation still has to wait for the ones before it */
+    fun addVerbatim(text: String) {
+        if (items.isEmpty()) {
+            sink.commit(text, translated = true)
+            return
+        }
+        val it = Item(nextId++, text)
+        it.result = text
+        items.addLast(it)
+    }
+
+    fun add(source: String): Int {
+        val it = Item(nextId++, source)
+        items.addLast(it)
+        sink.send(it.id, source)
+        return it.id
+    }
+
+    fun onResult(id: Int, text: String) {
+        val it = items.firstOrNull { i -> i.id == id } ?: return
+        val t = text.trim()
+        if (t.isEmpty()) it.failed = true else it.result = t
+        drain()
+    }
+
+    fun onFailed(id: Int) {
+        val it = items.firstOrNull { i -> i.id == id } ?: return
+        it.failed = true
+        drain()
+    }
+
+    /** every waiting sentence fails at once (the assistant went away, or the switch can't wait) */
+    fun failAll() {
+        for (it in items) if (it.result == null) {
+            it.failed = true
+            sink.cancel(it.id)
+        }
+        drain()
+    }
+
+    /** drops everything (the editor changed: nothing may land in the new one) */
+    fun clear() {
+        for (it in items) if (it.result == null && !it.failed) sink.cancel(it.id)
+        items.clear()
+    }
+
+    private fun drain() {
+        while (true) {
+            val head = items.firstOrNull() ?: return
+            val r = head.result
+            when {
+                r != null -> sink.commit(r, translated = true)
+                head.failed -> sink.commit(head.source, translated = false)
+                else -> return
+            }
+            items.removeFirst()
+        }
+    }
+
+    companion object {
+        private val FULLWIDTH = mapOf(
+            '，' to ", ", '。' to ". ", '！' to "! ", '？' to "? ", '：' to ": ", '；' to "; ",
+            '、' to ", ", '“' to "\"", '”' to "\"", '‘' to "'", '’' to "'", '（' to " (", '）' to ") ",
+        )
+
+        /**
+         * English as it should land in the editor: Chinese punctuation the model may have kept
+         * becomes ASCII with the usual spacing, no double spaces.
+         */
+        fun englishText(s: String): String {
+            val sb = StringBuilder(s.length + 8)
+            for (c in s) sb.append(FULLWIDTH[c] ?: c.toString())
+            return sb.toString()
+                .replace(Regex("[ \\t]{2,}"), " ")
+                .replace(Regex(" +([,.!?:;)])"), "$1")
+                .replace(Regex("\\( +"), "(")
+                .trim()
+        }
+    }
+}
