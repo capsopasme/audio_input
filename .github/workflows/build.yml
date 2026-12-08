@@ -90,6 +90,10 @@ jobs:
       - name: Compile
         run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:compileReleaseSources -PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ steps.version.outputs.code }}
 
+      # pure Kotlin logic (sentence segmentation, buffers), runs on the JVM
+      - name: Unit tests
+        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:testDebugUnitTest
+
       - name: Install NDK and CMake
         run: |
           sdkmanager --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" > /dev/null
@@ -127,7 +131,7 @@ jobs:
           apk="${apks[0]}"
           echo "--- native libraries"
           unzip -l "$apk" | grep 'lib/' || true
-          for so in libsherpa-onnx-jni.so libonnxruntime.so libQnnHtp.so libQnnSystem.so libQnnHtpV73Stub.so libQnnHtpV73Skel.so libQnnHtpV75Stub.so libQnnHtpV75Skel.so; do
+          for so in libsherpa-onnx-jni.so libonnxruntime.so libten_vad.so libten_vad_jni.so libQnnHtp.so libQnnSystem.so libQnnHtpV73Stub.so libQnnHtpV73Skel.so libQnnHtpV75Stub.so libQnnHtpV75Skel.so; do
             unzip -l "$apk" | grep -q "lib/arm64-v8a/$so" || { echo "::error::$so missing from the APK"; exit 1; }
           done
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)

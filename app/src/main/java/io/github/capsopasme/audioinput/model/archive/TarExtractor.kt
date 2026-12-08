@@ -75,19 +75,19 @@ object TarExtractor {
             when (type) {
                 'L' -> { // GNU long name
                     longName = readString(input, size).trimEnd('\u0000')
-                    skip(input, padded - size)
+                    skip(input, padded - size, buffer, isCancelled)
                     consumed += padded
                     continue
                 }
                 'x' -> { // pax extended header
                     val pax = readString(input, size)
-                    skip(input, padded - size)
+                    skip(input, padded - size, buffer, isCancelled)
                     consumed += padded
                     paxPath = parsePaxPath(pax)
                     continue
                 }
                 'g', 'K' -> { // global pax header / GNU long link name
-                    skip(input, padded)
+                    skip(input, padded, buffer, isCancelled)
                     consumed += padded
                     continue
                 }
@@ -108,7 +108,7 @@ object TarExtractor {
                 isDir -> {
                     // directories are created on demand when extracting files,
                     // so that filtered-out directories don't leave empty folders behind
-                    skip(input, padded)
+                    skip(input, padded, buffer, isCancelled)
                     consumed += padded
                 }
                 isFile && name.isNotEmpty() && filter.accept(name) -> {
@@ -129,12 +129,12 @@ object TarExtractor {
                         // so a power loss can't leave an "installed" model with truncated files
                         out.fd.sync()
                     }
-                    skip(input, padded - size)
+                    skip(input, padded - size, buffer, isCancelled)
                     consumed += padded - size
                     extracted.add(name)
                 }
                 else -> {
-                    skip(input, padded)
+                    skip(input, padded, buffer, isCancelled)
                     consumed += padded
                 }
             }
@@ -158,11 +158,15 @@ object TarExtractor {
         return true
     }
 
-    private fun skip(input: InputStream, n: Long) {
+    /**
+     * Reads past [n] bytes. Archives hold files that are filtered out (the fp32 model next to
+     * the int8 one is most of a download), so this checks for cancellation like extraction does.
+     */
+    private fun skip(input: InputStream, n: Long, buf: ByteArray, isCancelled: () -> Boolean) {
         var left = n
-        val tmp = ByteArray(8192)
         while (left > 0) {
-            val r = input.read(tmp, 0, minOf(tmp.size.toLong(), left).toInt())
+            if (isCancelled()) throw InterruptedException("cancelled")
+            val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
             if (r < 0) throw IOException("Unexpected end of tar data")
             left -= r
         }

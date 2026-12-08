@@ -5,15 +5,19 @@
 package io.github.capsopasme.audioinput.asr
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.Process
 import android.os.RemoteException
 import android.util.Log
+import java.security.MessageDigest
 import io.github.capsopasme.audioinput.ime.NpuHealth
 import io.github.capsopasme.audioinput.settings.Prefs
 import io.github.capsopasme.audioinput.asr.VoiceProtocol as P
@@ -29,7 +33,8 @@ import io.github.capsopasme.audioinput.asr.VoiceProtocol as P
  *
  * While a client stays bound, this process and the `:voice` process stay bound too, so the loaded
  * model stays in memory: no reload (seconds of CPU / NPU work) for each dictation. Only allowed
- * callers ([ALLOWED]) are served.
+ * callers are served: one of the [ALLOWED] packages, signed with this app's key, or else with the
+ * key it had the first time it used this service (pinned, see [allowed]).
  */
 class RecognizerBridgeService : Service() {
 
@@ -44,6 +49,12 @@ class RecognizerBridgeService : Service() {
     private var sessionModel: SpeechModel? = null
     private var allowedUid = -1
 
+    /** the session is still waiting for EVT_READY (the model may be loading) */
+    private var loading = false
+
+    /** MSG_STOP was forwarded, the last sentence is being decoded */
+    private var stopping = false
+
     private val incoming = Messenger(Handler(Looper.getMainLooper()) { msg ->
         handle(msg)
         true
@@ -53,7 +64,9 @@ class RecognizerBridgeService : Service() {
         override fun onLoading() = forward(P.EVT_LOADING)
 
         override fun onReady(backend: String, fallback: Boolean, loadMillis: Long) {
-            main.removeCallbacks(watchdog)
+            loading = false
+            // already stopped: the finish watchdog (armed with the load time included) stays
+            if (!stopping) main.removeCallbacks(watchdog)
             forward(P.EVT_READY) {
                 putString(P.KEY_BACKEND, backend)
                 putBoolean(P.KEY_FALLBACK, fallback)
@@ -103,6 +116,8 @@ class RecognizerBridgeService : Service() {
         if (internalId != 0) client.cancel()
         endSession()
         client.unbind()
+        // checked again for the next client: the uid may belong to another app by then
+        allowedUid = -1
         return false
     }
 
@@ -112,12 +127,51 @@ class RecognizerBridgeService : Service() {
         super.onDestroy()
     }
 
+    /**
+     * The caller must be one of the [ALLOWED] packages. A package name alone proves nothing
+     * (anyone can install an app under that name), so it must also be signed with this app's own
+     * key, or, if the assistant is signed with another key, with the same key as the first time
+     * it was served (trust on first use; reinstalling this app forgets it).
+     */
     private fun allowed(uid: Int): Boolean {
         if (uid == allowedUid) return true
-        val ok = packageManager.getPackagesForUid(uid)?.any { it in ALLOWED } == true
+        val pkg = packageManager.getPackagesForUid(uid)?.firstOrNull { it in ALLOWED } ?: return false
+        val ok = packageManager.checkSignatures(Process.myUid(), uid) == PackageManager.SIGNATURE_MATCH ||
+                pinnedSignerMatches(pkg)
         if (ok) allowedUid = uid
         return ok
     }
+
+    private fun pinnedSignerMatches(pkg: String): Boolean {
+        val signer = signerDigest(pkg) ?: return false
+        val pins = getSharedPreferences(PINS_FILE, Context.MODE_PRIVATE)
+        val pinned = pins.getString(pkg, null)
+        if (pinned == null) {
+            Log.i(TAG, "pinning the signing key of $pkg")
+            pins.edit().putString(pkg, signer).apply()
+            return true
+        }
+        if (pinned != signer) Log.w(TAG, "$pkg is signed with another key than before, refused")
+        return pinned == signer
+    }
+
+    /** SHA-256 of the package's original signing certificate (key rotation keeps it) */
+    private fun signerDigest(pkg: String): String? {
+        val info = try {
+            packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } ?: return null
+        val certs = if (info.hasMultipleSigners()) {
+            info.apkContentsSigners?.map { it.toByteArray() }.orEmpty()
+        } else {
+            listOfNotNull(info.signingCertificateHistory?.firstOrNull()?.toByteArray())
+        }
+        return if (certs.isEmpty()) null else certs.map { sha256(it) }.sorted().joinToString(",")
+    }
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun handle(msg: Message) {
         if (!allowed(msg.sendingUid)) {
@@ -134,9 +188,14 @@ class RecognizerBridgeService : Service() {
                 val pcm = d.getShortArray(P.KEY_PCM16) ?: return
                 client.sendAudio(pcm, internalId)
             }
-            P.MSG_STOP -> if (msg.arg1 == externalId && internalId != 0) {
+            P.MSG_STOP -> if (msg.arg1 == externalId && internalId != 0 && !stopping) {
                 client.stop(internalId)
-                armWatchdog(FINISH_TIMEOUT_S)
+                stopping = true
+                // Stopped before the model finished loading: the load still has to finish before
+                // the last sentence can be decoded. A shorter deadline would kill a slow but
+                // healthy first load, and an interrupted NPU load counts as a crash.
+                val model = sessionModel ?: prefs.model
+                armWatchdog(model.finishTimeoutSeconds + if (loading) model.loadTimeoutSeconds else 0)
             }
             P.MSG_CANCEL -> if (msg.arg1 == externalId && internalId != 0) {
                 client.cancel()
@@ -170,6 +229,8 @@ class RecognizerBridgeService : Service() {
             endSession()
             return
         }
+        loading = true
+        stopping = false
         armWatchdog(model.loadTimeoutSeconds)
     }
 
@@ -189,6 +250,8 @@ class RecognizerBridgeService : Service() {
 
     private fun endSession() {
         main.removeCallbacks(watchdog)
+        loading = false
+        stopping = false
         internalId = 0
         externalId = 0
         replyTo = null
@@ -215,7 +278,7 @@ class RecognizerBridgeService : Service() {
 
     companion object {
         private const val TAG = "RecognizerBridge"
-        private const val FINISH_TIMEOUT_S = 20
+        private const val PINS_FILE = "bridge_signers"
 
         /** packages allowed to use the recognizer through this service */
         private val ALLOWED = setOf("io.github.capsopasme.assistant", "io.github.capsopasme.assistant.debug")

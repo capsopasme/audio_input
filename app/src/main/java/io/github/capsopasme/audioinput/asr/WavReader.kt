@@ -28,6 +28,8 @@ object WavReader {
             if (len < 0 || body + len > bytes.size) return null
             when (id) {
                 "fmt " -> {
+                    // a truncated fmt chunk would make the reads below run into the next chunk
+                    if (len < 16) return null
                     if (bb.getShort(body).toInt() != 1) return null // PCM only
                     channels = bb.getShort(body + 2).toInt()
                     rate = bb.getInt(body + 4)

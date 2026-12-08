@@ -338,8 +338,14 @@ class VoicePanel(
         undoButton.alpha = if (enabled) 1f else 0.4f
     }
 
+    private var shownEnterIcon = 0
+
     fun setEnterIcon(@DrawableRes icon: Int, desc: CharSequence) {
-        enterButton.setImageResource(icon)
+        // render() runs on every status change: don't reload the drawable (and re-layout) for nothing
+        if (icon != shownEnterIcon) {
+            shownEnterIcon = icon
+            enterButton.setImageResource(icon)
+        }
         enterButton.contentDescription = desc
     }
 
@@ -356,14 +362,23 @@ class VoicePanel(
         halo.scaleY = v
     }
 
+    private var shownCommitted: String? = null
+    private var shownPartial: String? = null
+
     /** already committed text is dimmed, the sentence still being recognized is highlighted */
     fun showTranscript(committed: CharSequence, partial: CharSequence) {
-        val sb = SpannableStringBuilder()
         // only the tail: a long dictation must not make every update re-layout pages of text
-        val tail = if (committed.length > MAX_SHOWN) committed.subSequence(committed.length - MAX_SHOWN, committed.length) else committed
+        val tail = (if (committed.length > MAX_SHOWN) committed.subSequence(committed.length - MAX_SHOWN, committed.length) else committed).toString()
+        val partialText = partial.toString()
+        // render() calls this on every status change: unchanged text is not laid out (and the
+        // view scrolled and redrawn) again
+        if (tail == shownCommitted && partialText == shownPartial) return
+        shownCommitted = tail
+        shownPartial = partialText
+        val sb = SpannableStringBuilder()
         sb.append(tail)
         sb.setSpan(ForegroundColorSpan(textSecondary), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        sb.append(partial)
+        sb.append(partialText)
         transcriptText.text = sb
         transcriptScroll.post { transcriptScroll.fullScroll(View.FOCUS_DOWN) }
     }

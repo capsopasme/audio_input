@@ -17,6 +17,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import io.github.capsopasme.audioinput.BuildConfig
 import io.github.capsopasme.audioinput.settings.Prefs
 
 /**
@@ -161,6 +162,7 @@ class VoiceImeService : InputMethodService() {
     companion object {
         const val ACTION_SWITCH_IME = "io.github.capsopasme.audioinput.action.SWITCH_IME"
         const val EXTRA_TARGET = "target"
-        const val PERMISSION_SWITCH_IME = "io.github.capsopasme.audioinput.permission.SWITCH_IME"
+        /** declared in the manifest as `${applicationId}.permission.SWITCH_IME` */
+        val PERMISSION_SWITCH_IME = BuildConfig.APPLICATION_ID + ".permission.SWITCH_IME"
     }
 }
