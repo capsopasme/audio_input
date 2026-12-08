@@ -32,6 +32,12 @@ object VoiceProtocol {
     const val EVT_DONE = 106
     const val EVT_TEST_RESULT = 107
 
+    /**
+     * To a low-priority session ([KEY_LOW_PRIORITY]) that gave way to another one: that one has
+     * ended, start again. arg1 is the id of the session that gave way.
+     */
+    const val EVT_PREEMPT_ENDED = 108
+
     // bundle keys
     const val KEY_MODEL = "model"
     const val KEY_LANGUAGE = "language"
@@ -50,6 +56,31 @@ object VoiceProtocol {
      * Set by the client after the recognizer process died more than once while recognizing.
      */
     const val KEY_AVOID_QNN = "avoid_qnn"
+
+    /**
+     * MSG_START: cut sentences after this much audio at the latest, 0 = the model's own limit.
+     * Live captions want short lines rather than one 20 s sentence.
+     */
+    const val KEY_MAX_SEGMENT_MS = "max_segment_ms"
+
+    /**
+     * MSG_START: this session gives way to any other (live captions vs. the keyboard): it never
+     * interrupts a running session, it is interrupted by any new one ([REASON_PREEMPTED]), and
+     * gets [EVT_PREEMPT_ENDED] once the other session is over.
+     */
+    const val KEY_LOW_PRIORITY = "low_priority"
+
+    /**
+     * EVT_FINAL: spoken language and audio event as the model tells them (SenseVoice: zh, en, ja,
+     * ko, yue, nospeech / Speech, BGM, Applause, Laughter, Cry, Sneeze, Breath, Cough). Empty when
+     * the model doesn't say.
+     */
+    const val KEY_LANG = "lang"
+    const val KEY_EVENT = "event"
+
+    /** EVT_ERROR: a reason code when the session ended for a reason that isn't a failure */
+    const val KEY_REASON = "reason"
+    const val REASON_PREEMPTED = "preempted"
 
     /** EVT_DONE: the session ended by itself because nobody spoke for [KEY_IDLE_STOP_MS] */
     const val KEY_AUTO_STOPPED = "auto_stopped"

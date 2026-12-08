@@ -90,6 +90,8 @@ class VoiceRecognitionService : Service() {
         val segmenter: VadSegmenter,
         /** end the session after this much audio without a recognized sentence, 0 = never */
         val idleStopSamples: Int,
+        /** gives way to any other session, see [P.KEY_LOW_PRIORITY] */
+        val lowPriority: Boolean,
     ) {
         val buffer = PcmBuffer()
 
@@ -128,6 +130,30 @@ class VoiceRecognitionService : Service() {
     }
 
     private var session: Session? = null
+
+    /**
+     * A low-priority session (live captions) that gave way to the current one: its reply target
+     * and id, told with [P.EVT_PREEMPT_ENDED] a moment after no session runs any more.
+     */
+    private var waiting: Pair<Messenger, Int>? = null
+
+    private val waitingNotice = Runnable {
+        // still busy (or busy again): told when that session ends
+        if (session != null) return@Runnable
+        val (to, id) = waiting ?: return@Runnable
+        waiting = null
+        reply(to, P.EVT_PREEMPT_ENDED, id)
+    }
+
+    /**
+     * Called whenever a session ends. Waits a little: the keyboard often starts the next session
+     * right away (tap the microphone again), captions shouldn't start and stop in between.
+     */
+    private fun scheduleWaitingNotice() {
+        if (waiting == null) return
+        worker.removeCallbacks(waitingNotice)
+        worker.postDelayed(waitingNotice, WAITING_NOTICE_DELAY_MS)
+    }
 
     private fun handleWork(msg: Message) {
         when (msg.what) {
@@ -197,6 +223,18 @@ class VoiceRecognitionService : Service() {
         val data = msg.data
         val key = parseKey(data)
         val silenceMs = data.getInt(P.KEY_SILENCE_MS, 600).coerceIn(MIN_SILENCE_MS, MAX_SILENCE_MS)
+        val lowPriority = data.getBoolean(P.KEY_LOW_PRIORITY, false)
+        val running = session
+        if (lowPriority && running != null && running.replyTo != msg.replyTo) {
+            // someone else (the keyboard) is dictating: captions wait until it is done
+            msg.replyTo?.let { waiting = it to msg.arg1 }
+            reply(msg.replyTo, P.EVT_ERROR, msg.arg1) {
+                putString(P.KEY_MESSAGE, getString(R.string.error_interrupted))
+                putString(P.KEY_REASON, P.REASON_PREEMPTED)
+            }
+            return
+        }
+        if (lowPriority && waiting?.first == msg.replyTo) waiting = null
         preemptSession(msg.arg1, msg.replyTo)
         resetSession()
         val engine = ensureEngine(key, msg.replyTo, msg.arg1, avoidQnn = data.getBoolean(P.KEY_AVOID_QNN))
@@ -206,9 +244,10 @@ class VoiceRecognitionService : Service() {
         session = Session(
             msg.arg1, msg.replyTo,
             partial = data.getBoolean(P.KEY_PARTIAL, true) && model.fastEnoughForPartial,
-            segmenter = newSegmenter(model, silenceMs),
+            segmenter = newSegmenter(model, silenceMs, data.getInt(P.KEY_MAX_SEGMENT_MS, 0)),
             idleStopSamples = (data.getInt(P.KEY_IDLE_STOP_MS, 0).coerceAtLeast(0).toLong() *
                     P.SAMPLE_RATE / 1000).toInt(),
+            lowPriority = lowPriority,
         )
         reply(msg.replyTo, P.EVT_READY, msg.arg1) {
             putString(P.KEY_BACKEND, engine.backendName)
@@ -292,7 +331,8 @@ class VoiceRecognitionService : Service() {
             val samples = withMargins(s, start, end, segment.forced, engine.model)
             if (samples.isNotEmpty()) {
                 val t0 = SystemClock.elapsedRealtime()
-                text = engine.recognize(samples)
+                val r = engine.recognizeDetailed(samples)
+                text = r.text
                 val cost = SystemClock.elapsedRealtime() - t0
                 // never log the recognized text itself: logcat is readable by other tools
                 Log.d(TAG, "sentence ${samples.size} samples${if (segment.forced) " (cut)" else ""}" +
@@ -301,6 +341,8 @@ class VoiceRecognitionService : Service() {
                     s.samplesWithoutText = 0
                     reply(s.replyTo, P.EVT_FINAL, s.id) {
                         putString(P.KEY_TEXT, text)
+                        putString(P.KEY_LANG, r.lang)
+                        putString(P.KEY_EVENT, r.event)
                         putLong(P.KEY_DECODE_MS, cost)
                     }
                 }
@@ -367,10 +409,12 @@ class VoiceRecognitionService : Service() {
             if (autoStopped) putBoolean(P.KEY_AUTO_STOPPED, true)
         }
         session = null
+        scheduleWaitingNotice()
     }
 
     private fun resetSession() {
         session = null
+        scheduleWaitingNotice()
     }
 
     /**
@@ -381,8 +425,11 @@ class VoiceRecognitionService : Service() {
     private fun preemptSession(newId: Int, newReplyTo: Messenger?) {
         val old = session ?: return
         if (old.id == newId && old.replyTo == newReplyTo) return
+        // a low-priority session from another client is told when it may start again
+        if (old.lowPriority && old.replyTo != newReplyTo) old.replyTo?.let { waiting = it to old.id }
         reply(old.replyTo, P.EVT_ERROR, old.id) {
             putString(P.KEY_MESSAGE, getString(R.string.error_interrupted))
+            if (old.lowPriority) putString(P.KEY_REASON, P.REASON_PREEMPTED)
         }
     }
 
@@ -446,6 +493,12 @@ class VoiceRecognitionService : Service() {
         /** past maxSegmentSeconds - 4 s, a pause this short ends a long sentence */
         private const val SHORT_SILENCE_MS = 96
         private const val MIN_SILENCE_MS = 100
+
+        /** the shortest sentence limit a client may ask for ([P.KEY_MAX_SEGMENT_MS]) */
+        private const val MIN_MAX_SEGMENT_S = 4f
+
+        /** a session that gave way is told this long after the other one ended */
+        private const val WAITING_NOTICE_DELAY_MS = 1500L
         private const val MAX_SILENCE_MS = 5000
 
         /**
@@ -468,11 +521,15 @@ class VoiceRecognitionService : Service() {
 
         private fun frames(ms: Int): Int = ((ms.toLong() * P.SAMPLE_RATE / 1000 + TenVad.HOP / 2) / TenVad.HOP).toInt()
 
-        private fun newSegmenter(model: SpeechModel, silenceMs: Int): VadSegmenter {
+        /** @param maxSegmentMs cut sentences earlier than the model needs to, 0 = no */
+        private fun newSegmenter(model: SpeechModel, silenceMs: Int, maxSegmentMs: Int = 0): VadSegmenter {
             val samplesPerFrame = TenVad.HOP.toFloat()
+            val maxSeconds = if (maxSegmentMs > 0) {
+                minOf(model.maxSegmentSeconds, (maxSegmentMs / 1000f).coerceAtLeast(MIN_MAX_SEGMENT_S))
+            } else model.maxSegmentSeconds
             // floor: the hard limit must never be exceeded (fixed NPU input window)
-            val hardMax = (model.maxSegmentSeconds * P.SAMPLE_RATE / samplesPerFrame).toInt()
-            val softMax = ((model.maxSegmentSeconds - 4f).coerceAtLeast(5f) * P.SAMPLE_RATE / samplesPerFrame)
+            val hardMax = (maxSeconds * P.SAMPLE_RATE / samplesPerFrame).toInt()
+            val softMax = ((maxSeconds - 4f).coerceAtLeast(minOf(5f, maxSeconds)) * P.SAMPLE_RATE / samplesPerFrame)
                 .toInt().coerceAtMost(hardMax)
             return VadSegmenter(
                 onset = VAD_ONSET,

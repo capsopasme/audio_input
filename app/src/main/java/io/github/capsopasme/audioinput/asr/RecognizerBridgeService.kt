@@ -29,7 +29,9 @@ import io.github.capsopasme.audioinput.asr.VoiceProtocol as P
  * (including the NPU crash fallback), and relays the results.
  *
  * Same messages as [VoiceProtocol]; MSG_START needs no model keys (they come from the settings),
- * KEY_PARTIAL / KEY_SILENCE_MS / KEY_IDLE_STOP_MS are optional overrides.
+ * KEY_PARTIAL / KEY_SILENCE_MS / KEY_IDLE_STOP_MS are optional overrides, KEY_LOW_PRIORITY and
+ * KEY_MAX_SEGMENT_MS are passed on (the assistant's live captions: they give way to the keyboard
+ * and get EVT_PREEMPT_ENDED when it is done). EVT_FINAL carries KEY_LANG / KEY_EVENT.
  *
  * While a client stays bound, this process and the `:voice` process stay bound too, so the loaded
  * model stays in memory: no reload (seconds of CPU / NPU work) for each dictation. Only allowed
@@ -55,6 +57,10 @@ class RecognizerBridgeService : Service() {
     /** MSG_STOP was forwarded, the last sentence is being decoded */
     private var stopping = false
 
+    /** the low-priority session that gave way to the keyboard: told when it may start again */
+    private var preemptedTo: Messenger? = null
+    private var preemptedId = 0
+
     private val incoming = Messenger(Handler(Looper.getMainLooper()) { msg ->
         handle(msg)
         true
@@ -76,14 +82,34 @@ class RecognizerBridgeService : Service() {
 
         override fun onPartial(text: String) = forward(P.EVT_PARTIAL) { putString(P.KEY_TEXT, text) }
 
-        override fun onFinal(text: String) {
+        override fun onFinal(text: String, lang: String, event: String) {
             NpuHealth.crashesInARow = 0
-            forward(P.EVT_FINAL) { putString(P.KEY_TEXT, text) }
+            forward(P.EVT_FINAL) {
+                putString(P.KEY_TEXT, text)
+                putString(P.KEY_LANG, lang)
+                putString(P.KEY_EVENT, event)
+            }
         }
 
-        override fun onError(message: String) {
-            forward(P.EVT_ERROR) { putString(P.KEY_MESSAGE, message) }
+        override fun onError(message: String, reason: String) {
+            if (reason == P.REASON_PREEMPTED && externalId != 0) {
+                preemptedTo = replyTo
+                preemptedId = externalId
+            }
+            forward(P.EVT_ERROR) {
+                putString(P.KEY_MESSAGE, message)
+                if (reason.isNotEmpty()) putString(P.KEY_REASON, reason)
+            }
             endSession()
+        }
+
+        override fun onPreemptEnded() {
+            val to = preemptedTo ?: return
+            val id = preemptedId
+            preemptedTo = null
+            preemptedId = 0
+            // only if the assistant hasn't started anything else meanwhile
+            if (externalId == 0) reply(to, P.EVT_PREEMPT_ENDED, id)
         }
 
         override fun onDone(autoStopped: Boolean) {
@@ -115,6 +141,7 @@ class RecognizerBridgeService : Service() {
     override fun onUnbind(intent: Intent?): Boolean {
         if (internalId != 0) client.cancel()
         endSession()
+        preemptedTo = null
         client.unbind()
         // checked again for the next client: the uid may belong to another app by then
         allowedUid = -1
@@ -212,6 +239,7 @@ class RecognizerBridgeService : Service() {
             endSession()
         }
         val model = prefs.model
+        preemptedTo = null
         replyTo = msg.replyTo
         externalId = msg.arg1
         sessionModel = model
@@ -223,6 +251,8 @@ class RecognizerBridgeService : Service() {
             silenceMs = d.getInt(P.KEY_SILENCE_MS, prefs.silenceMs).coerceIn(200, 2000),
             idleStopMs = d.getInt(P.KEY_IDLE_STOP_MS, prefs.idleStopSeconds * 1000).coerceAtLeast(0),
             avoidQnn = NpuHealth.avoidQnn,
+            lowPriority = d.getBoolean(P.KEY_LOW_PRIORITY, false),
+            maxSegmentMs = d.getInt(P.KEY_MAX_SEGMENT_MS, 0).coerceAtLeast(0),
         )
         if (internalId == 0) {
             forward(P.EVT_ERROR) { putString(P.KEY_MESSAGE, "识别服务无法启动") }
