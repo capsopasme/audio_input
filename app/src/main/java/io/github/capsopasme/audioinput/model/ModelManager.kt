@@ -55,6 +55,9 @@ object ModelManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<SpeechModel, Job>()
 
+    /** open download connections, so that a cancel doesn't wait for a stalled read to time out */
+    private val connections = ConcurrentHashMap<SpeechModel, HttpURLConnection>()
+
     @Volatile
     private var importJob: Job? = null
 
@@ -124,6 +127,10 @@ object ModelManager {
      */
     fun cancel(model: SpeechModel) {
         jobs[model]?.cancel()
+        // A read blocked on a stalled network only notices the cancel when it times out (60 s),
+        // and a new download of the same model waits for this one. Closing the connection makes
+        // the read fail right away. Off the main thread: closing a TLS socket writes to it.
+        connections[model]?.let { c -> scope.launch { c.disconnect() } }
     }
 
     /**
@@ -199,6 +206,9 @@ object ModelManager {
                 Log.i(TAG, "Downloading $model from $url")
                 val c = openConnection(url)
                 conn = c
+                connections[model] = c
+                // cancelled while connecting: the cancel found no connection to close
+                currentCoroutineContext().ensureActive()
                 val total = c.contentLengthLong.takeIf { it > 0 } ?: (model.downloadSizeMb * MB)
                 checkFreeSpace(ModelPaths.rootDir(appCtx), total)
                 val job = currentCoroutineContext()[Job]
@@ -225,7 +235,10 @@ object ModelManager {
                     setState(model, diskState(appCtx, model))
                 }
             } finally {
-                conn?.disconnect()
+                conn?.let {
+                    connections.remove(model, it)
+                    it.disconnect()
+                }
                 currentCoroutineContext()[Job]?.let { jobs.remove(model, it) }
             }
         }
