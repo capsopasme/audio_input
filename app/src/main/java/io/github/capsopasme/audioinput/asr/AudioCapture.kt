@@ -12,6 +12,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import kotlin.math.sqrt
 
@@ -24,8 +25,9 @@ import kotlin.math.sqrt
  *
  * Every [start] gets its own worker with its own running flag: a quick stop() + start() can never
  * leave two threads feeding the same session, and the old thread's cleanup can never stop the new
- * one. Callbacks run on the capture thread and carry the token passed to [start], so the receiver
- * can tell which recording a chunk belongs to.
+ * one. The new thread only opens the microphone once the old one has released it, so two
+ * AudioRecords never overlap. Callbacks run on the capture thread and carry the token passed to
+ * [start], so the receiver can tell which recording a chunk belongs to.
  */
 class AudioCapture(private val listener: Listener) {
 
@@ -43,7 +45,10 @@ class AudioCapture(private val listener: Listener) {
         fun onSilentInput(silent: Boolean, token: Int)
     }
 
-    private class Worker {
+    private class Worker(
+        /** the capture thread before this one, to wait for; cleared once it has ended */
+        @Volatile var previous: Thread?,
+    ) {
         @Volatile
         var running = true
 
@@ -79,15 +84,18 @@ class AudioCapture(private val listener: Listener) {
     @Volatile
     private var current: Worker? = null
 
+    /** the most recently started capture thread, possibly still releasing its AudioRecord */
+    private var lastThread: Thread? = null
+
     val isRunning get() = current?.running == true
 
     /** @return false if the microphone permission is missing; other failures are reported async */
     fun start(context: Context, token: Int): Boolean {
         if (isRunning) return true
         if (!hasPermission(context)) return false
-        val worker = Worker()
+        val worker = Worker(previous = lastThread)
         current = worker
-        Thread({ run(worker, token) }, "voice-capture").start()
+        lastThread = Thread({ run(worker, token) }, "voice-capture").apply { start() }
         return true
     }
 
@@ -134,27 +142,47 @@ class AudioCapture(private val listener: Listener) {
     }
 
     private fun run(worker: Worker, token: Int) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        val chunk = ShortArray(VoiceProtocol.SAMPLE_RATE / 10) // 100 ms
+        // enough for the 0.5 s AudioRecord buffer; EAS can keep the thread on a little core
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        // 96 ms = 6 VAD frames of 256 samples: the recognizer scores whole chunks in one call
+        val chunk = ShortArray(CHUNK_SAMPLES)
         var record: AudioRecord? = null
         var reopened = 0
+        var healthySince = 0L
         var emptyReads = 0
         var zeroRun = 0
         var reportedSilent = false
         try {
-            record = open()
-            startRecording(record)
+            // the previous recording ends within one read (<= 96 ms) after its stop()
+            worker.previous?.join(PREVIOUS_RELEASE_WAIT_MS)
+            // no chain of finished threads kept alive through the workers
+            worker.previous = null
+            // Stopped meanwhile: never light the privacy indicator for nothing. (No return here:
+            // the stop callback after the finally block must still run.)
+            if (worker.running) {
+                record = open()
+                if (worker.running) {
+                    startRecording(record)
+                    healthySince = SystemClock.elapsedRealtime()
+                }
+            }
             while (worker.running) {
                 val n = record!!.read(chunk, 0, chunk.size)
-                if (n == AudioRecord.ERROR_DEAD_OBJECT && reopened < MAX_REOPEN && worker.running) {
+                if (n == AudioRecord.ERROR_DEAD_OBJECT && worker.running) {
                     // the audio server restarted or the input route changed (a headset was
-                    // plugged in): the old record is dead, a new one works
+                    // plugged in): the old record is dead, a new one works. Not in a tight
+                    // loop: the server may need a moment, and a few route changes spread over a
+                    // long session are fine.
+                    if (SystemClock.elapsedRealtime() - healthySince >= HEALTHY_RESET_MS) reopened = 0
+                    if (reopened >= REOPEN_BACKOFF_MS.size) throw IllegalStateException("AudioRecord keeps dying")
                     Log.w(TAG, "AudioRecord died, reopening")
-                    reopened++
                     release(record)
                     record = null
+                    Thread.sleep(REOPEN_BACKOFF_MS[reopened++])
+                    if (!worker.running) break
                     record = open()
                     startRecording(record)
+                    healthySince = SystemClock.elapsedRealtime()
                     continue
                 }
                 if (n < 0) throw IllegalStateException("AudioRecord.read=$n")
@@ -166,12 +194,12 @@ class AudioCapture(private val listener: Listener) {
                 }
                 emptyReads = 0
                 val pcm = chunk.copyOf(n)
-                var sum = 0.0
+                var sumSq = 0L
                 var allZero = true
                 for (s in pcm) {
-                    if (s.toInt() != 0) allZero = false
-                    val v = s / 32768.0
-                    sum += v * v
+                    val v = s.toInt()
+                    if (v != 0) allZero = false
+                    sumSq += v * v
                 }
                 if (allZero) {
                     zeroRun += n
@@ -187,7 +215,7 @@ class AudioCapture(private val listener: Listener) {
                     }
                 }
                 // also deliver the chunk read right after stop(): it is the tail of the speech
-                listener.onAudio(pcm, sqrt(sum / n).toFloat(), token)
+                listener.onAudio(pcm, (sqrt(sumSq.toDouble() / n) / 32768.0).toFloat(), token)
             }
         } catch (e: Throwable) {
             Log.w(TAG, "capture failed", e)
@@ -202,7 +230,7 @@ class AudioCapture(private val listener: Listener) {
     }
 
     /**
-     * Asynchronous: the capture thread finishes its current read (<= 100ms), delivers it,
+     * Asynchronous: the capture thread finishes its current read (<= 96 ms), delivers it,
      * releases the microphone and then calls [onStopped] on the capture thread.
      *
      * @return false if nothing was being captured (or the capture thread had just ended by
@@ -216,7 +244,17 @@ class AudioCapture(private val listener: Listener) {
 
     companion object {
         private const val TAG = "AudioCapture"
-        private const val MAX_REOPEN = 3
+
+        /** samples per read: 96 ms, a whole number of TEN VAD hops */
+        const val CHUNK_SAMPLES = TenVad.HOP * 6
+
+        /** pauses before reopening a dead AudioRecord; more failures in a row end the capture */
+        private val REOPEN_BACKOFF_MS = longArrayOf(100, 250, 500)
+
+        /** a record that worked this long starts with a fresh set of reopen attempts */
+        private const val HEALTHY_RESET_MS = 5_000L
+
+        private const val PREVIOUS_RELEASE_WAIT_MS = 500L
 
         /** 1.5 s of exact zeros never happens with a working microphone (there is always noise) */
         private const val SILENT_SAMPLES = VoiceProtocol.SAMPLE_RATE * 3 / 2

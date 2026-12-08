@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # Build sherpa-onnx (with Qualcomm QNN support) for arm64-v8a and put the native libraries the
-# recognizer needs into app/src/main/jniLibs/arm64-v8a/.
+# recognizer needs into app/src/main/jniLibs/arm64-v8a/, together with TEN VAD and its JNI glue
+# (scripts/prepare-ten-vad.sh).
 #
-# Requirements: git, curl, cmake (>= 3.22), make, an Android NDK (r27+).
+# Requirements: git, curl, cmake (>= 3.22), make, sha256sum or shasum, an Android NDK (r27+).
 #   export ANDROID_NDK=/path/to/ndk
 #   ./scripts/prepare-native.sh
 #
@@ -99,7 +100,11 @@ for v in $QNN_HTP_ARCHS; do
 done
 
 # ---------------------------------------------------------------------------------------------
-# 3. sanity checks: every library is an ELF for the right machine
+# 3. TEN VAD (voice activity detection) + JNI glue
+"$ROOT/scripts/prepare-ten-vad.sh"
+
+# ---------------------------------------------------------------------------------------------
+# 4. sanity checks: every library is an ELF for the right machine
 #    (e_machine: 183 = AArch64 for the app side, 164 = Qualcomm Hexagon for the DSP skel)
 machine() { od -An -tu2 -j18 -N2 "$1" | tr -d ' '; }
 for f in "$OUT"/*.so; do

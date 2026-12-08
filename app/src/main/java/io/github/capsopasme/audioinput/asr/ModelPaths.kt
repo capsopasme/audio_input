@@ -14,7 +14,8 @@ import java.io.File
  * external storage is mounted noexec, and QNN needs real file paths.
  */
 object ModelPaths {
-    const val VAD_FILE_NAME = "silero_vad.onnx"
+    /** the Silero VAD model that versions before 1.1 copied here; TEN VAD needs no file */
+    const val OLD_VAD_FILE_NAME = "silero_vad.onnx"
 
     fun rootDir(ctx: Context) = File(ctx.filesDir, "voice-models")
 

@@ -99,6 +99,7 @@
     <string name="model_installed">Installed · %1$s</string>
     <string name="model_failed">Failed: %1$s</string>
     <string name="model_npu_tripped">⚠ Loading it crashed last time: the CPU model is used instead. Run the self test to retry.</string>
+    <string name="model_npu_avoided">⚠ It crashed twice while recognizing: the CPU model is used until the self test passes or the app restarts.</string>
     <string name="downloading">Downloading and unpacking</string>
     <string name="importing">Importing</string>
     <string name="download">Download (about %1$d MB)</string>
@@ -155,6 +156,6 @@
     <string name="about_version">Version</string>
     <string name="about_source">Source code</string>
     <string name="about_licenses">Open source licenses</string>
-    <string name="licenses_text">Audio Input — LGPL-2.1-or-later (the recognizer integration is derived from fcitx5-android, LGPL-2.1-or-later).\n\nsherpa-onnx — Apache-2.0\nONNX Runtime — MIT\nSilero VAD — MIT\nQualcomm AI Engine Direct (QNN) runtime — Qualcomm license, redistributed as provided by sherpa-onnx\nAndroidX, Material Components, Material icons — Apache-2.0\n\nModels are downloaded separately and keep their own licenses: SenseVoice — FunASR model license; Qwen3-ASR — Apache-2.0.</string>
+    <string name="licenses_text">Audio Input — LGPL-2.1-or-later (the recognizer integration is derived from fcitx5-android, LGPL-2.1-or-later).\n\nsherpa-onnx — Apache-2.0\nONNX Runtime — MIT\nTEN VAD (Powered by ten-vad) — Apache-2.0 with additional conditions by Agora; contains code derived from LPCNet — BSD-2-Clause / BSD-3-Clause, © Mozilla, Jean-Marc Valin, Xiph.Org Foundation, Mark Borgerding\nQualcomm AI Engine Direct (QNN) runtime — Qualcomm license, redistributed as provided by sherpa-onnx\nAndroidX, Material Components, Material icons — Apache-2.0\n\nModels are downloaded separately and keep their own licenses: SenseVoice — FunASR model license; Qwen3-ASR — Apache-2.0.</string>
     <string name="perm_switch_ime">Switch input method</string>
 </resources>

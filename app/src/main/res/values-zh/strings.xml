@@ -99,6 +99,7 @@
     <string name="model_installed">已安装 · %1$s</string>
     <string name="model_failed">失败：%1$s</string>
     <string name="model_npu_tripped">⚠ 上次加载时崩溃，目前改用 CPU 模型。点「自检」可重试。</string>
+    <string name="model_npu_avoided">⚠ 识别时连续崩溃两次，暂时改用 CPU 模型；「自检」通过或应用重启后恢复。</string>
     <string name="downloading">下载并解压中</string>
     <string name="importing">导入中</string>
     <string name="download">下载（约 %1$d MB）</string>
@@ -155,6 +156,6 @@
     <string name="about_version">版本</string>
     <string name="about_source">源代码</string>
     <string name="about_licenses">开源许可</string>
-    <string name="licenses_text">离线语音输入 — LGPL-2.1-or-later（识别部分的集成代码源自 fcitx5-android，LGPL-2.1-or-later）。\n\nsherpa-onnx — Apache-2.0\nONNX Runtime — MIT\nSilero VAD — MIT\n高通 AI Engine Direct（QNN）运行库 — 高通许可，按 sherpa-onnx 提供的版本分发\nAndroidX、Material Components、Material 图标 — Apache-2.0\n\n模型单独下载，沿用各自的许可：SenseVoice — FunASR 模型许可；Qwen3-ASR — Apache-2.0。</string>
+    <string name="licenses_text">离线语音输入 — LGPL-2.1-or-later（识别部分的集成代码源自 fcitx5-android，LGPL-2.1-or-later）。\n\nsherpa-onnx — Apache-2.0\nONNX Runtime — MIT\nTEN VAD（Powered by ten-vad）— Apache-2.0 附加声网（Agora）条款；含源自 LPCNet 的代码 — BSD-2-Clause / BSD-3-Clause，© Mozilla、Jean-Marc Valin、Xiph.Org Foundation、Mark Borgerding\n高通 AI Engine Direct（QNN）运行库 — 高通许可，按 sherpa-onnx 提供的版本分发\nAndroidX、Material Components、Material 图标 — Apache-2.0\n\n模型单独下载，沿用各自的许可：SenseVoice — FunASR 模型许可；Qwen3-ASR — Apache-2.0。</string>
     <string name="perm_switch_ime">切换输入法</string>
 </resources>

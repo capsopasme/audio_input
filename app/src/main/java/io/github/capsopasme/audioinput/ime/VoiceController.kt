@@ -88,9 +88,11 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
 
     private val clientListener: VoiceClient.Listener = object : VoiceClient.Listener {
         override fun onLoading() {
-            if (state == State.Idle) return
-            state = State.Loading
-            status = ctx.getString(R.string.status_loading, ctx.getString(prefs.model.titleRes))
+            // Only while waiting for the session to start. Stopped meanwhile (Finishing): the
+            // load still runs for the last sentence, but going back to Loading would let onReady
+            // show "listening" with the microphone off and drop the finish watchdog.
+            if (state != State.Loading) return
+            status = ctx.getString(R.string.status_loading, ctx.getString(sessionModel.titleRes))
             render()
         }
 
@@ -238,7 +240,10 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
             if (state == State.Loading || state == State.Listening) stopListening()
             startWhenIdle = false
             status = ctx.getString(R.string.status_password_field)
-            action = ctx.getString(R.string.action_switch_back) to { switchBack() }
+            action = ctx.getString(R.string.action_switch_back) to {
+                switchTarget = null
+                switchBack()
+            }
             render()
             return
         }
@@ -252,10 +257,11 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
                     return
                 }
                 stopListening()
-                startWhenIdle = autoStart
+                startWhenIdle = autoStart && !switchAfterFinish
             }
             State.Finishing -> {
-                startWhenIdle = autoStart
+                // leaving after this sentence (switch requested): don't open the microphone again
+                startWhenIdle = autoStart && !switchAfterFinish
                 status = ctx.getString(R.string.status_finishing)
             }
             State.Idle -> {
@@ -674,7 +680,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
             Log.w(TAG, "switching input method failed", e)
             false
         }
-        if (!switched) showImePicker()
+        // never pop the picker up over another app after the keyboard was closed
+        if (!switched && visible) showImePicker()
     }
 
     private fun showImePicker() {
@@ -683,11 +690,18 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
 
     private fun openSettings() {
         if (state == State.Loading || state == State.Listening) stopListening()
+        // Start the activity while the keyboard window is still on screen: a visible input
+        // method may start activities, a hidden one is "in the background" and HyperOS blocks
+        // that silently (unless the app is allowed to open windows from the background).
+        try {
+            ctx.startActivity(
+                Intent(ctx, SettingsActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot open the settings", e)
+        }
         service.requestHideSelf(0)
-        ctx.startActivity(
-            Intent(ctx, SettingsActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        )
     }
 
     private fun offerSettings() {

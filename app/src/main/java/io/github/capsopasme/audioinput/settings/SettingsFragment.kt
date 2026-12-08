@@ -42,7 +42,9 @@ import io.github.capsopasme.audioinput.asr.VoiceClient
 import io.github.capsopasme.audioinput.ime.NpuHealth
 import io.github.capsopasme.audioinput.model.ModelManager
 import io.github.capsopasme.audioinput.model.ModelManager.State
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class SettingsFragment : PreferenceFragmentCompat() {
@@ -57,6 +59,13 @@ class SettingsFragment : PreferenceFragmentCompat() {
     private var testClient: VoiceClient? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * [QnnCrashGuard.isTripped], refreshed off the main thread when the screen is shown and after
+     * a self test: with a marker present it asks the system about processes (binder calls), and
+     * the summaries are redrawn for every 512 KB a download makes progress.
+     */
+    private var npuTripped = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -170,6 +179,18 @@ class SettingsFragment : PreferenceFragmentCompat() {
         super.onResume()
         updateSetup()
         ModelManager.refreshAsync(requireContext())
+        refreshNpuTripped()
+    }
+
+    private fun refreshNpuTripped() {
+        val appCtx = requireContext().applicationContext
+        lifecycleScope.launch {
+            val tripped = withContext(Dispatchers.IO) { QnnCrashGuard.isTripped(appCtx) }
+            if (tripped != npuTripped) {
+                npuTripped = tripped
+                updateModelSummaries(ModelManager.states.value)
+            }
+        }
     }
 
     // --- setup -----------------------------------------------------------------------------------
@@ -265,7 +286,6 @@ class SettingsFragment : PreferenceFragmentCompat() {
     private fun updateModelSummaries(states: Map<SpeechModel, State>) {
         val ctx = context ?: return
         val selected = prefs.model
-        val npuTripped = QnnCrashGuard.isTripped(ctx)
         modelPrefs.forEach { (model, pref) ->
             val state = states[model] ?: State.NotInstalled
             val text = when (state) {
@@ -277,8 +297,12 @@ class SettingsFragment : PreferenceFragmentCompat() {
             val sb = StringBuilder()
             if (model == selected) sb.append("✔ ").append(getString(R.string.model_selected)).append(" · ")
             sb.append(text).append('\n').append(getString(model.descRes))
-            if (model.isQnn && npuTripped && state is State.Installed) {
-                sb.append('\n').append(getString(R.string.model_npu_tripped))
+            if (model.isQnn && state is State.Installed) {
+                if (npuTripped) {
+                    sb.append('\n').append(getString(R.string.model_npu_tripped))
+                } else if (NpuHealth.avoidQnn) {
+                    sb.append('\n').append(getString(R.string.model_npu_avoided))
+                }
             }
             pref.summary = sb
         }
@@ -368,13 +392,14 @@ class SettingsFragment : PreferenceFragmentCompat() {
         testDialog?.dismiss()
         showResult(getString(R.string.status_unresponsive))
         finishTest()
-        updateModelSummaries(ModelManager.states.value)
+        if (isAdded) refreshNpuTripped()
     }
 
     private fun runSelfTest(model: SpeechModel) {
         val ctx = requireContext()
         finishTest()
-        val client = VoiceClient(ctx, object : VoiceClient.Listener {
+        // the binding must not hold on to the activity
+        val client = VoiceClient(ctx.applicationContext, object : VoiceClient.Listener {
             override fun onTestResult(
                 text: String, backend: String, loadMillis: Long, decodeMillis: Long, audioMillis: Long
             ) {
@@ -387,6 +412,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 )
                 finishTest()
                 // a passing NPU test clears the crash marker
+                npuTripped = false
                 updateModelSummaries(ModelManager.states.value)
             }
 
@@ -400,7 +426,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 testDialog?.dismiss()
                 showResult(getString(R.string.status_crashed))
                 finishTest()
-                updateModelSummaries(ModelManager.states.value)
+                if (isAdded) refreshNpuTripped()
             }
         })
         testClient = client
@@ -417,7 +443,10 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     private fun finishTest() {
         mainHandler.removeCallbacks(selfTestTimeout)
-        testClient?.unbind()
+        testClient?.let {
+            it.cancel()
+            it.unbind()
+        }
         testClient = null
     }
 

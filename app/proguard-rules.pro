@@ -4,3 +4,8 @@
 # keep line numbers in crash reports
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# TEN VAD: libten_vad_jni.so binds these static natives by class and method name
+-keepclasseswithmembernames class io.github.capsopasme.audioinput.asr.TenVad {
+    native <methods>;
+}

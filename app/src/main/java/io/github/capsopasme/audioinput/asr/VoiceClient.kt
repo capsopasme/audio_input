@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
+import android.os.DeadObjectException
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -56,12 +57,12 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder) {
             service = Messenger(binder)
-            while (pending.isNotEmpty()) send(pending.removeFirst())
+            drainPending()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
-            pending.clear()
+            clearPending()
             val crashedSession = activeSession != 0
             activeSession = 0
             // The recognizer process died (a native crash or exit() during model loading, or
@@ -104,7 +105,7 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
     fun unbind() {
         if (!bound) return
         activeSession = 0
-        pending.clear()
+        clearPending()
         try {
             context.unbindService(connection)
         } catch (_: IllegalArgumentException) {
@@ -123,7 +124,7 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
         val am = context.getSystemService(ActivityManager::class.java) ?: return
         val name = context.packageName + ":voice"
         am.runningAppProcesses?.firstOrNull { it.processName == name }?.let {
-            Log.w("VoiceClient", "Killing unresponsive recognizer process ${it.pid}")
+            Log.w(TAG, "Killing unresponsive recognizer process ${it.pid}")
             Process.killProcess(it.pid)
         }
     }
@@ -185,17 +186,56 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
     }
 
     private fun pendingOrSend(m: Message) {
-        if (service != null) {
+        // keep the order: while a backlog is being drained, new messages queue behind it
+        if (service != null && pending.isEmpty()) {
             send(m)
             return
         }
         if (!bound) return // bindService() failed, nobody will ever drain the queue
-        if (m.what == P.MSG_AUDIO && pending.size >= MAX_PENDING_AUDIO) {
-            // the service doesn't come up: keep the queue bounded (~60s of audio)
-            return
+        if (m.what == P.MSG_AUDIO) {
+            val pcm = m.data.getShortArray(P.KEY_PCM16) ?: return
+            if (pendingAudioSamples + pcm.size > MAX_PENDING_AUDIO_SAMPLES) {
+                // the service doesn't come up: keep the queue bounded (~60 s of audio)
+                return
+            }
+            pendingAudioSamples += pcm.size
+            // Fewer, bigger messages: one per second of audio instead of ten. Never merged
+            // across sessions or across a control message.
+            val last = pending.lastOrNull()?.takeIf { it.what == P.MSG_AUDIO && it.arg1 == m.arg1 }
+            val lastPcm = last?.data?.getShortArray(P.KEY_PCM16)
+            if (last != null && lastPcm != null && lastPcm.size + pcm.size <= MERGED_AUDIO_SAMPLES) {
+                last.data.putShortArray(P.KEY_PCM16, lastPcm + pcm)
+                m.recycle()
+                return
+            }
         }
+        // connected with a backlog: the drain already scheduled sends it in order
         pending.addLast(m)
     }
+
+    /** total samples in the audio messages of [pending] */
+    private var pendingAudioSamples = 0
+
+    /**
+     * Sends the backlog that built up while the service was connecting, a bounded amount at a
+     * time: oneway binder calls share ~0.5 MB of buffer in the receiving process, and a burst
+     * larger than that fails (the failure would also swallow a MSG_STOP queued behind the audio).
+     */
+    private fun drainPending() {
+        mainHandler.removeCallbacks(drainRunnable)
+        var bytes = 0
+        while (service != null && pending.isNotEmpty() && bytes < DRAIN_BYTES_PER_PASS) {
+            val m = pending.removeFirst()
+            val pcm = if (m.what == P.MSG_AUDIO) m.data.getShortArray(P.KEY_PCM16) else null
+            if (pcm != null) pendingAudioSamples -= pcm.size
+            bytes += (pcm?.size ?: 0) * 2 + 512
+            send(m)
+        }
+        if (pending.isEmpty()) pendingAudioSamples = 0
+        else if (service != null) mainHandler.post(drainRunnable)
+    }
+
+    private val drainRunnable = Runnable { drainPending() }
 
     /** @param id only stop if this session is still the active one */
     fun stop(id: Int = activeSession) {
@@ -247,11 +287,29 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
         pendingOrSend(m)
     }
 
+    private fun clearPending() {
+        mainHandler.removeCallbacks(drainRunnable)
+        pending.clear()
+        pendingAudioSamples = 0
+    }
+
     private fun send(m: Message) {
         m.replyTo = incoming
+        val what = m.what
+        val id = m.arg1
         try {
             service?.send(m)
-        } catch (_: RemoteException) {
+        } catch (e: DeadObjectException) {
+            // the process died: onServiceDisconnected reports it
+            Log.w(TAG, "recognizer gone", e)
+        } catch (e: RemoteException) {
+            // e.g. the receiving side's binder buffer is full
+            Log.w(TAG, "cannot send message $what", e)
+            if (what != P.MSG_AUDIO && what != P.MSG_PRELOAD && id != 0 && id == activeSession) {
+                // a lost MSG_START / MSG_STOP would leave the session hanging until a watchdog
+                activeSession = 0
+                mainHandler.post { listener.onError(e.javaClass.simpleName) }
+            }
         }
     }
 
@@ -287,7 +345,16 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
     }
 
     companion object {
-        private const val MAX_PENDING_AUDIO = 600
+        private const val TAG = "VoiceClient"
+
+        /** audio queued while the service connects, at most */
+        private const val MAX_PENDING_AUDIO_SAMPLES = P.SAMPLE_RATE * 60
+
+        /** queued audio is merged into messages of up to 1 s (32 KB) */
+        private const val MERGED_AUDIO_SAMPLES = P.SAMPLE_RATE
+
+        /** sent per main loop pass when draining the queue */
+        private const val DRAIN_BYTES_PER_PASS = 128 * 1024
 
         /**
          * Shared by every client in this process: the keyboard and the settings self test have

@@ -18,9 +18,6 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.QnnConfig
-import com.k2fsa.sherpa.onnx.SileroVadModelConfig
-import com.k2fsa.sherpa.onnx.Vad
-import com.k2fsa.sherpa.onnx.VadModelConfig
 import io.github.capsopasme.audioinput.R
 import java.io.File
 import java.io.FileOutputStream
@@ -160,6 +157,7 @@ class VoiceEngine private constructor(
                     ),
                     tokens = File(dir, "tokens.txt").absolutePath,
                     numThreads = cpuThreads,
+                    provider = cpuProvider(ctx),
                 )
                 SpeechModel.Qwen3Asr -> OfflineModelConfig(
                     qwen3Asr = OfflineQwen3AsrModelConfig(
@@ -170,6 +168,7 @@ class VoiceEngine private constructor(
                     ),
                     tokens = "",
                     numThreads = cpuThreads,
+                    provider = cpuProvider(ctx),
                 )
             }
             val config = OfflineRecognizerConfig(modelConfig = modelConfig)
@@ -204,50 +203,42 @@ class VoiceEngine private constructor(
         }
 
         /**
-         * Silero VAD bundled as a raw resource, copied to internal storage.
-         * Written to a temp file, fsync'ed, then renamed: a power loss can never leave a
-         * truncated model behind (onnxruntime would abort() on it and the recognizer process
-         * would crash on every start). The copy survives app updates, so it's replaced when
-         * the bundled one differs.
+         * onnxruntime's CPU provider with its thread pool told not to spin: by default every
+         * worker thread busy-waits between operators and after each run, which keeps up to 4 big
+         * cores at full clock for nothing while the next sentence is spoken. Blocking costs a
+         * few percent of decode time and saves that power.
+         *
+         * sherpa-onnx reads the options from a file ("cpu:<path>", SessionConfig.* entries go to
+         * onnxruntime's session config) and exits the process if it can't open it, so the file is
+         * written (atomically) and checked before it is used; plain "cpu" otherwise.
          */
-        fun createVad(ctx: Context, model: SpeechModel, minSilenceMs: Int): Vad {
-            val file = File(ModelPaths.rootDir(ctx), ModelPaths.VAD_FILE_NAME)
-            // ~640 KB, read only when the VAD is (re)created
-            val bundled = ctx.resources.openRawResource(R.raw.silero_vad).use { it.readBytes() }
-            if (!file.isFile || !sameContent(file, bundled)) {
-                file.parentFile?.mkdirs()
-                val tmp = File(file.path + ".tmp")
-                FileOutputStream(tmp).use { out ->
-                    out.write(bundled)
-                    out.fd.sync()
+        private fun cpuProvider(ctx: Context): String {
+            val file = File(ctx.noBackupFilesDir, CPU_PROVIDER_CONFIG)
+            return try {
+                if (!file.isFile || file.readText() != CPU_PROVIDER_OPTIONS) {
+                    val tmp = File(file.path + ".tmp")
+                    FileOutputStream(tmp).use { out ->
+                        out.write(CPU_PROVIDER_OPTIONS.toByteArray())
+                        out.fd.sync()
+                    }
+                    if (!tmp.renameTo(file)) {
+                        tmp.delete()
+                        throw IOException("rename failed")
+                    }
                 }
-                if (!tmp.renameTo(file)) {
-                    tmp.delete()
-                    throw EngineException("Failed to install the VAD model")
-                }
+                // sherpa-onnx splits the provider string at the first ':'
+                if (file.isFile && ':' !in file.absolutePath) "cpu:${file.absolutePath}" else "cpu"
+            } catch (e: IOException) {
+                Log.w(TAG, "Cannot write $CPU_PROVIDER_CONFIG, using onnxruntime's defaults", e)
+                "cpu"
             }
-            val config = VadModelConfig(
-                sileroVadModelConfig = SileroVadModelConfig(
-                    model = file.absolutePath,
-                    threshold = 0.5f,
-                    minSilenceDuration = minSilenceMs / 1000f,
-                    minSpeechDuration = 0.25f,
-                    windowSize = VAD_WINDOW,
-                    // soft limit: past it VAD cuts at the next short pause. The service force-cuts
-                    // at maxSegmentSeconds, this leaves room to find a natural break first.
-                    maxSpeechDuration = (model.maxSegmentSeconds - 4f).coerceAtLeast(5f),
-                ),
-                sampleRate = VoiceProtocol.SAMPLE_RATE,
-                numThreads = 1,
-                provider = "cpu",
-            )
-            return Vad(assetManager = null, config = config)
         }
 
-        private fun sameContent(file: File, bytes: ByteArray): Boolean =
-            file.length() == bytes.size.toLong() && file.readBytes().contentEquals(bytes)
-
-        const val VAD_WINDOW = 512
+        private const val CPU_PROVIDER_CONFIG = "ort-cpu.config"
+        private const val CPU_PROVIDER_OPTIONS = """# written by Audio Input, read by sherpa-onnx (provider "cpu:<this file>")
+SessionConfig.session.intra_op.allow_spinning=0
+SessionConfig.session.inter_op.allow_spinning=0
+"""
     }
 }
 
@@ -296,18 +287,24 @@ internal class QnnCrashGuard(private val ctx: Context) {
         if (m.stamp != stamp) return "left behind by another version of the app"
         val boot = bootCount(ctx)
         if (m.bootCount >= 0 && boot >= 0 && m.bootCount != boot) return "interrupted by a reboot"
-        val reason = exitReason(m) ?: return null
-        return if (reason in BENIGN_EXIT_REASONS) "the process was ended by the system (reason $reason)" else null
+        val exit = exitInfo(m) ?: return null
+        if (exit.reason in CRASH_EXIT_REASONS) {
+            Log.i(TAG, "NPU load ended with reason ${exit.reason} (${exit.description})")
+            return null
+        }
+        // anything the system did on its own: lmkd, HyperOS's memory / power managers (which
+        // report OTHER or EXCESSIVE_RESOURCE_USAGE), the keyboard process dying, an app update
+        return "the process was ended by the system (reason ${exit.reason}: ${exit.description})"
     }
 
     /** how the process that wrote [m] ended, as recorded by the system; null if unknown */
-    private fun exitReason(m: Marker): Int? {
+    private fun exitInfo(m: Marker): ApplicationExitInfo? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || m.pid <= 0) return null
         return try {
             val am = ctx.getSystemService(ActivityManager::class.java) ?: return null
             am.getHistoricalProcessExitReasons(ctx.packageName, m.pid, 4).firstOrNull {
                 it.processName == voiceProcessName(ctx) && it.timestamp >= m.time - CLOCK_SLACK_MS
-            }?.reason
+            }
         } catch (_: Exception) {
             null
         }
@@ -353,15 +350,20 @@ internal class QnnCrashGuard(private val ctx: Context) {
         /** wall clock adjustments between writing the marker and the process dying */
         private const val CLOCK_SLACK_MS = 60_000L
 
-        /** ways a process ends that have nothing to do with what it was doing */
-        private val BENIGN_EXIT_REASONS = setOf(
-            ApplicationExitInfo.REASON_LOW_MEMORY,
-            ApplicationExitInfo.REASON_PERMISSION_CHANGE,
-            ApplicationExitInfo.REASON_USER_REQUESTED,
-            ApplicationExitInfo.REASON_USER_STOPPED,
-            ApplicationExitInfo.REASON_FREEZER,
-            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
-            ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+        /**
+         * Ways a process ends that point at what it was doing: QNN reports fatal errors with
+         * exit() (EXIT_SELF), a crash in the DSP stack is a native crash, and a load that hung
+         * was killed by our own watchdog (SIGNALED) or the system (ANR). UNKNOWN stays a crash,
+         * as with no record at all. Every other reason is the system's own decision.
+         */
+        private val CRASH_EXIT_REASONS = setOf(
+            ApplicationExitInfo.REASON_UNKNOWN,
+            ApplicationExitInfo.REASON_EXIT_SELF,
+            ApplicationExitInfo.REASON_SIGNALED,
+            ApplicationExitInfo.REASON_CRASH,
+            ApplicationExitInfo.REASON_CRASH_NATIVE,
+            ApplicationExitInfo.REASON_ANR,
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
         )
 
         private fun voiceProcessName(ctx: Context) = ctx.packageName + ":voice"

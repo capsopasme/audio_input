@@ -108,4 +108,5 @@ dependencies {
     implementation(libs.androidx.preference)
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.material)
+    testImplementation(libs.junit)
 }

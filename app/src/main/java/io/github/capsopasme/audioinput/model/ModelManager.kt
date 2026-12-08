@@ -140,7 +140,8 @@ object ModelManager {
                     val m = SpeechModel.fromDirName(f.name.removePrefix(".tmp-"))
                     m == null || jobs[m]?.isCompleted != false
                 }
-                // half-copied VAD model; the recognizer process may be writing it right now
+                // the old Silero VAD model (and a half-copied one), not used since TEN VAD
+                f.name == ModelPaths.OLD_VAD_FILE_NAME -> true
                 f.name.endsWith(".tmp") -> System.currentTimeMillis() - f.lastModified() > 60_000L
                 // a model directory this version doesn't know any more (an update replaced the
                 // model with a newer release): nothing would ever load or delete it
