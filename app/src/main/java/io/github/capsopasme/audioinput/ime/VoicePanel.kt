@@ -16,6 +16,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -27,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.DrawableRes
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowInsetsCompat
 import io.github.capsopasme.audioinput.R
 import kotlin.math.max
@@ -76,6 +78,8 @@ class VoicePanel(
 
     private val textPrimary = color(R.color.panel_text)
     private val textSecondary = color(R.color.panel_text_secondary)
+    /** sentences on their way through 中→英: between typed (secondary) and live (primary) */
+    private val textWaiting = ColorUtils.blendARGB(textPrimary, textSecondary, 0.5f)
     private val accent = color(R.color.panel_accent)
     private val onAccent = color(R.color.panel_on_accent)
     private val keyBg = color(R.color.panel_key)
@@ -402,23 +406,35 @@ class VoicePanel(
         halo.scaleY = v
     }
 
-    private var shownCommitted: String? = null
-    private var shownPartial: String? = null
+    private var shownPieces: List<TranscriptText.Piece>? = null
 
     /** already committed text is dimmed, the sentence still being recognized is highlighted */
-    fun showTranscript(committed: CharSequence, partial: CharSequence) {
+    /**
+     * [committed]: typed already (dim); [queued]: (text, still being translated) of the sentences
+     * on their way through 中→英 (in between, italic); [live]: being recognized (bright).
+     */
+    fun showTranscript(committed: CharSequence, queued: List<Pair<String, Boolean>>, live: String) {
         // only the tail: a long dictation must not make every update re-layout pages of text
         val tail = (if (committed.length > MAX_SHOWN) committed.subSequence(committed.length - MAX_SHOWN, committed.length) else committed).toString()
-        val partialText = partial.toString()
+        val pieces = TranscriptText.pieces(tail, queued, live)
         // render() calls this on every status change: unchanged text is not laid out (and the
         // view scrolled and redrawn) again
-        if (tail == shownCommitted && partialText == shownPartial) return
-        shownCommitted = tail
-        shownPartial = partialText
+        if (pieces == shownPieces) return
+        shownPieces = pieces
         val sb = SpannableStringBuilder()
-        sb.append(tail)
-        sb.setSpan(ForegroundColorSpan(textSecondary), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        sb.append(partialText)
+        for (p in pieces) {
+            val start = sb.length
+            sb.append(p.text)
+            when (p.style) {
+                TranscriptText.Style.COMMITTED ->
+                    sb.setSpan(ForegroundColorSpan(textSecondary), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                TranscriptText.Style.WAITING -> {
+                    sb.setSpan(ForegroundColorSpan(textWaiting), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(StyleSpan(android.graphics.Typeface.ITALIC), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                TranscriptText.Style.LIVE -> {}  // the view's own color: textPrimary
+            }
+        }
         transcriptText.text = sb
         transcriptScroll.post { transcriptScroll.fullScroll(View.FOCUS_DOWN) }
     }

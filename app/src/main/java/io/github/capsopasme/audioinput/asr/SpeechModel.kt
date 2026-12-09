@@ -192,5 +192,8 @@ enum class SpeechLanguage(val titleRes: Int, val senseVoiceCode: String) {
 
     companion object {
         fun fromName(name: String?) = entries.firstOrNull { it.name == name } ?: Auto
+
+        /** from a SenseVoice code ("auto", "zh", ...); null if unknown */
+        fun fromCode(code: String?) = entries.firstOrNull { it.senseVoiceCode == code }
     }
 }

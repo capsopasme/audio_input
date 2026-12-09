@@ -29,7 +29,8 @@ import io.github.capsopasme.audioinput.asr.VoiceProtocol as P
  * (including the NPU crash fallback), and relays the results.
  *
  * Same messages as [VoiceProtocol]; MSG_START needs no model keys (they come from the settings),
- * KEY_PARTIAL / KEY_SILENCE_MS / KEY_IDLE_STOP_MS are optional overrides, KEY_LOW_PRIORITY and
+ * KEY_PARTIAL / KEY_SILENCE_MS / KEY_IDLE_STOP_MS / KEY_LANGUAGE (a SenseVoice code: the captions
+ * detect the language whatever the keyboard is set to) are optional overrides, KEY_LOW_PRIORITY and
  * KEY_MAX_SEGMENT_MS are passed on (the assistant's live captions: they give way to the keyboard
  * and get EVT_PREEMPT_ENDED when it is done). EVT_FINAL carries KEY_LANG / KEY_EVENT.
  *
@@ -245,7 +246,9 @@ class RecognizerBridgeService : Service() {
         sessionModel = model
         internalId = client.start(
             model = model,
-            language = prefs.language,
+            language = d.getString(P.KEY_LANGUAGE)?.let { v ->
+                SpeechLanguage.fromCode(v) ?: SpeechLanguage.entries.firstOrNull { it.name == v }
+            } ?: prefs.language,
             itn = prefs.itn,
             partial = if (d.containsKey(P.KEY_PARTIAL)) d.getBoolean(P.KEY_PARTIAL) else prefs.partial,
             silenceMs = d.getInt(P.KEY_SILENCE_MS, prefs.silenceMs).coerceIn(200, 2000),

@@ -171,6 +171,8 @@
     <string name="status_translate_unavailable">中→英 不可用：%1$s</string>
     <string name="status_translate_failed">翻译失败，已上屏中文原文</string>
     <string name="status_translate_dropped">输入框已切换，还在翻译的句子没有上屏</string>
+    <string name="translate_disconnected">助手的翻译服务断开了</string>
+    <string name="translate_no_answer">助手没有回应（反复出现的话，请在手机管家里允许「助手」自启动）</string>
     <string name="cat_translate">翻译</string>
     <string name="pref_translate_button">中→英 按钮</string>
     <string name="pref_translate_button_summary">说中文，上屏英文。由助手 App 离线翻译（安装了助手才显示）</string>

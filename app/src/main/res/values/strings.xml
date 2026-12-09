@@ -171,6 +171,8 @@
     <string name="status_translate_unavailable">中→英 unavailable: %1$s</string>
     <string name="status_translate_failed">Translation failed, the Chinese was typed instead</string>
     <string name="status_translate_dropped">The text field changed, sentences still being translated were not typed</string>
+    <string name="translate_disconnected">the assistant\'s translator went away</string>
+    <string name="translate_no_answer">the assistant does not answer (if this keeps happening, allow the Assistant to start automatically in the phone\'s security settings)</string>
     <string name="cat_translate">Translation</string>
     <string name="pref_translate_button">中→英 button</string>
     <string name="pref_translate_button_summary">Dictate Chinese, type English. Translated offline by the Assistant app (shown only when it is installed)</string>
