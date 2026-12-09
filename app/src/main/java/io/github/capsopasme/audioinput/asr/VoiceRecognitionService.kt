@@ -306,7 +306,9 @@ class VoiceRecognitionService : Service() {
         // behind.
         if (!s.partial || !seg.voicedNow || seg.voicedSoFar < PARTIAL_MIN_VOICED_FRAMES) return
         val now = SystemClock.elapsedRealtime()
-        val interval = maxOf(PARTIAL_INTERVAL_MS, s.lastPartialCost * 3)
+        // a low-priority session (the assistant's captions, possibly running for an hour) refreshes
+        // its partials half as often: readable all the same, half the decodes
+        val interval = maxOf(if (s.lowPriority) PARTIAL_INTERVAL_LOW_MS else PARTIAL_INTERVAL_MS, s.lastPartialCost * 3)
         if (now - s.lastPartialAt < interval ||
             s.position - s.lastPartialPos < PARTIAL_MIN_NEW_AUDIO ||
             worker.hasMessages(P.MSG_AUDIO)
@@ -514,6 +516,7 @@ class VoiceRecognitionService : Service() {
         /** how far margins may take a segment past maxSegmentSeconds (QNN window is 20 s, cut at 19) */
         private const val MARGIN_LIMIT = P.SAMPLE_RATE / 2
         private const val PARTIAL_INTERVAL_MS = 500L
+        private const val PARTIAL_INTERVAL_LOW_MS = 1_000L
         private const val PARTIAL_MIN_NEW_AUDIO = P.SAMPLE_RATE * 3 / 10
 
         /** no preview of the first half second: there is hardly anything to show yet */

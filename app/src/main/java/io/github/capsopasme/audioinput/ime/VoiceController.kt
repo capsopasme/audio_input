@@ -125,15 +125,15 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
 
         override fun cancel(id: Int) = translator.cancel(id)
 
-        override fun commit(text: String, translated: Boolean) {
+        override fun commit(text: String, kind: TranslationQueue.Commit) {
             val ic = service.currentInputConnection
             if (service.editorGeneration != transcriptEditor || ic == null) {
                 droppedResult = true
                 status = ctx.getString(R.string.status_translate_dropped)
                 return
             }
-            commitRecognized(ic, if (translated) TranslationQueue.englishText(text) else text)
-            if (!translated) status = ctx.getString(R.string.status_translate_failed)
+            commitRecognized(ic, if (kind == TranslationQueue.Commit.ENGLISH) TranslationQueue.englishText(text) else text)
+            if (kind == TranslationQueue.Commit.FAILED) status = ctx.getString(R.string.status_translate_failed)
         }
     })
 
@@ -187,6 +187,10 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
                     if (t.any { isHan(it) }) translations.add(t) else translations.addVerbatim(t)
                     if (!translations.isEmpty) status = ctx.getString(R.string.status_translating)
                 }
+            } else if (!translations.isEmpty) {
+                // 中→英 switched off while earlier sentences are still being translated: this one
+                // waits for them (as recognized), or it would land before them
+                text.trim().takeIf { it.isNotEmpty() }?.let { translations.addOriginal(it) }
             } else {
                 commitRecognized(ic, text)
             }
@@ -276,6 +280,20 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     fun attach(panel: VoicePanel) {
         this.panel = panel
         panel.actions = this
+        render()
+    }
+
+    /**
+     * Input started in another editor (VoiceImeService.onStartInput, not a restart): sentences
+     * still being translated can only be dropped when they are done (they belong to the old
+     * editor), so stop translating them now. Hiding the keyboard over the same field doesn't come
+     * here: those still land.
+     */
+    fun onEditorChanged() {
+        if (translations.isEmpty) return
+        translations.clear()
+        droppedResult = true
+        status = ctx.getString(R.string.status_translate_dropped)
         render()
     }
 
@@ -902,7 +920,7 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         if (translations.isEmpty) return emptyList()
         return translations.queued.map { q ->
             // as commit() will type it: English text gets its punctuation fixed, a source doesn't
-            (if (q.translating || q.failed) q.text else TranslationQueue.englishText(q.text)) to q.translating
+            (if (q.translating || q.failed || q.original) q.text else TranslationQueue.englishText(q.text)) to q.translating
         }
     }
 

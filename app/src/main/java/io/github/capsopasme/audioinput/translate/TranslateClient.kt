@@ -73,6 +73,7 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
         val pkg = assistantPackage() ?: return false
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (connection !== this) return  // given up meanwhile
                 service = Messenger(binder)
                 val queued = ArrayList(waiting)
                 waiting.clear()
@@ -80,6 +81,7 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                if (connection !== this) return
                 // the assistant's process died: everything in flight is lost (the binding stays,
                 // the system starts the service again and reconnects)
                 service = null
@@ -87,7 +89,7 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                connectionLost()
+                if (connection === this) connectionLost()
             }
         }
         bound = try {
@@ -139,7 +141,14 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
         // the question is no longer asked: don't send it once the connection comes
         waiting.removeAll { it.what == P.MSG_STATUS }
         // installed (else no binding), just not answering: HyperOS may not let it start
-        cb(false, ctx.getString(R.string.translate_no_answer))
+        val reason = ctx.getString(R.string.translate_no_answer)
+        if (service == null) {
+            // never connected: a binding the system did not start stays dead, so drop it and
+            // bind anew next time (after the user allowed the start, the next tap works)
+            failAllPending("crashed", reason)
+            unbind()
+        }
+        cb(false, reason)
     }
 
     /** is translation usable? [callback] gets (available, reason), within [STATUS_TIMEOUT_MS] */
@@ -187,7 +196,10 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
 
     fun cancel(id: Int) {
         timeouts.remove(id)?.let { main.removeCallbacks(it) }
-        if (pending.remove(id) != null) send(message(P.MSG_CANCEL, id))
+        if (pending.remove(id) == null) return
+        // not sent yet (still connecting): just don't send it, rather than sending it and its cancel
+        if (waiting.removeAll { it.what == P.MSG_TRANSLATE && it.arg1 == id }) return
+        send(message(P.MSG_CANCEL, id))
     }
 
     val busy: Boolean get() = pending.isNotEmpty()

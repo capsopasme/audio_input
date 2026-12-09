@@ -19,13 +19,23 @@ class TranslationQueue(private val sink: Sink) {
         /** the request [id] is no longer needed */
         fun cancel(id: Int)
 
-        /** put [text] into the editor ([translated] false: the original, translation failed) */
-        fun commit(text: String, translated: Boolean)
+        /** put [text] into the editor as [kind] says */
+        fun commit(text: String, kind: Commit)
+    }
+
+    enum class Commit {
+        /** a translation, or a text that needed none: English punctuation is fixed up */
+        ENGLISH,
+        /** as recognized (中→英 was switched off meanwhile): untouched */
+        ORIGINAL,
+        /** as recognized because its translation failed */
+        FAILED,
     }
 
     private class Item(val id: Int, val source: String) {
         var result: String? = null
         var failed = false
+        var original = false  // committed as recognized, never translated
     }
 
     private val items = ArrayDeque<Item>()
@@ -39,29 +49,39 @@ class TranslationQueue(private val sink: Sink) {
     /**
      * A sentence not committed yet: [translating] while its translation is awaited ([text] is the
      * source then), otherwise [text] is what will be committed once the sentences before it are
-     * (its translation, a text that needed none, or the source of a failed one: [failed]).
+     * (its translation, a text that needed none, or the source of a failed one: [failed], or of
+     * one that is not translated: [original]).
      */
-    class Queued(val text: String, val translating: Boolean, val failed: Boolean = false)
+    class Queued(val text: String, val translating: Boolean, val failed: Boolean = false, val original: Boolean = false)
 
     /** the sentences not committed yet, oldest first, for the preview */
     val queued: List<Queued>
         get() = items.map { i ->
             val r = i.result
             when {
-                r != null -> Queued(r, translating = false)
+                r != null -> Queued(r, translating = false, original = i.original)
                 i.failed -> Queued(i.source, translating = false, failed = true)
                 else -> Queued(i.source, translating = true)
             }
         }
 
     /** a sentence that needs no translation still has to wait for the ones before it */
-    fun addVerbatim(text: String) {
+    fun addVerbatim(text: String) = addReady(text, original = false)
+
+    /**
+     * A sentence typed as recognized (中→英 was switched off) while earlier ones are still being
+     * translated: it waits for them, so the text lands in the order it was spoken.
+     */
+    fun addOriginal(text: String) = addReady(text, original = true)
+
+    private fun addReady(text: String, original: Boolean) {
         if (items.isEmpty()) {
-            sink.commit(text, translated = true)
+            sink.commit(text, if (original) Commit.ORIGINAL else Commit.ENGLISH)
             return
         }
         val it = Item(nextId++, text)
         it.result = text
+        it.original = original
         items.addLast(it)
     }
 
@@ -105,8 +125,8 @@ class TranslationQueue(private val sink: Sink) {
             val head = items.firstOrNull() ?: return
             val r = head.result
             when {
-                r != null -> sink.commit(r, translated = true)
-                head.failed -> sink.commit(head.source, translated = false)
+                r != null -> sink.commit(r, if (head.original) Commit.ORIGINAL else Commit.ENGLISH)
+                head.failed -> sink.commit(head.source, Commit.FAILED)
                 else -> return
             }
             items.removeFirst()
