@@ -79,7 +79,13 @@ class VoiceClient(private val context: Context, private val listener: Listener) 
             // away, an empty process that only costs memory and a cold start. Let it go, the
             // next start() / preload() binds again.
             unbind()
-            if (crashedSession) listener.onServiceCrashed()
+            if (crashedSession) {
+                listener.onServiceCrashed()
+            } else {
+                // Whatever session made a low-priority one give way died with the process, and
+                // its EVT_PREEMPT_ENDED with it: the waiting session may start again.
+                listener.onPreemptEnded()
+            }
         }
 
         override fun onBindingDied(name: ComponentName?) {

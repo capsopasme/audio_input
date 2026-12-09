@@ -98,6 +98,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     private var translateOn = prefs.translateRemember && prefs.translateOn
     /** the button is shown: enabled in the settings and the assistant is installed */
     private var translateAvailable = false
+    /** what the status line says once the sentences still being translated have landed */
+    private var statusAfterTranslation = R.string.status_idle
 
     private val translator: TranslateClient = TranslateClient(ctx, object : TranslateClient.Listener {
         override fun onTranslated(id: Int, text: String) {
@@ -202,9 +204,7 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         override fun onDone(autoStopped: Boolean) {
             endSession()
             // keep the "not inserted" notice visible instead of replacing it
-            if (!droppedResult) {
-                status = ctx.getString(if (autoStopped) R.string.status_auto_stopped else R.string.status_idle)
-            }
+            if (!droppedResult) idleStatus(if (autoStopped) R.string.status_auto_stopped else R.string.status_idle)
             render()
             if (startWhenIdle && visible && !passwordField) {
                 startWhenIdle = false
@@ -286,6 +286,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         if (editor != transcriptEditor) {
             if (!translations.isEmpty) {
                 translations.clear()
+                // keep the notice: the idle status below must not replace it
+                droppedResult = true
                 status = ctx.getString(R.string.status_translate_dropped)
             }
             transcriptEditor = editor
@@ -333,7 +335,7 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
                         startListening()
                         return
                     }
-                    if (!droppedResult) status = ctx.getString(R.string.status_idle)
+                    if (!droppedResult) idleStatus(R.string.status_idle)
                     preload()
                 }
             }
@@ -409,6 +411,7 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         sessionEditor = service.editorGeneration
         droppedResult = false
         silentInput = false
+        statusAfterTranslation = R.string.status_idle
         state = State.Loading
         status = ctx.getString(R.string.status_starting)
         val model = prefs.model
@@ -427,6 +430,9 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
             render()
             return
         }
+        // the translator maps its model while the first sentence is spoken (also when listening
+        // started by itself, which skips preload())
+        if (translateOn) translator.preload()
         shownLevel = -1
         if (prefs.pauseMedia) focus.request()
         // audio recorded while the model loads is queued, nothing gets lost
@@ -552,6 +558,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
     private fun updateListeningStatus() {
         status = when {
             silentInput -> ctx.getString(R.string.status_silent_input)
+            // "翻译中…" stays until the sentences land (afterTranslation)
+            !translations.isEmpty -> ctx.getString(R.string.status_translating)
             translateOn -> ctx.getString(R.string.status_listening_translate, backendLabel)
             else -> ctx.getString(R.string.status_listening, backendLabel)
         }
@@ -571,10 +579,20 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         if (prefs.translateRemember) prefs.translateOn = on
     }
 
+    /** [res] when idle, but "翻译中…" (and [res] after it) while sentences are still being translated */
+    private fun idleStatus(res: Int) {
+        if (translations.isEmpty) {
+            status = ctx.getString(res)
+        } else {
+            statusAfterTranslation = res
+            status = ctx.getString(R.string.status_translating)
+        }
+    }
+
     /** a translation landed or failed: show it, and leave if a switch was waiting for it */
     private fun afterTranslation() {
         if (translations.isEmpty && status == ctx.getString(R.string.status_translating)) {
-            if (state == State.Listening) updateListeningStatus() else status = ctx.getString(R.string.status_idle)
+            if (state == State.Listening) updateListeningStatus() else status = ctx.getString(statusAfterTranslation)
         }
         render()
         if (switchAfterFinish && state == State.Idle && translations.isEmpty) {
@@ -602,6 +620,11 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         status = ctx.getString(R.string.status_translate_checking)
         render()
         translator.queryStatus { ok, reason ->
+            // closed meanwhile: don't switch on (and load a 1-2 GB model) for a keyboard that's gone
+            if (!visible) {
+                if (status == ctx.getString(R.string.status_translate_checking)) status = ctx.getString(R.string.status_idle)
+                return@queryStatus
+            }
             if (ok) {
                 setTranslateOn(true)
                 translator.preload()
@@ -771,6 +794,8 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
             // can't wait any longer: what is still being translated goes in as it was said
             translations.failAll()
             doSwitchBack()
+            // still here if the switch failed: show what was typed
+            render()
         }
     }
 
@@ -783,6 +808,7 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
             main.removeCallbacks(switchTimeout)
             translations.failAll()
             doSwitchBack()
+            render()
             return
         }
         if (state == State.Loading || state == State.Listening) stopListening()
@@ -862,20 +888,22 @@ class VoiceController(private val service: VoiceImeService) : VoicePanel.Actions
         p.setUndoEnabled(undoStack.isNotEmpty())
         p.setEnterIcon(enterIcon, ctx.getString(enterDesc))
         p.setTranslate(translateAvailable, translateOn)
-        p.showTranscript(committed, shownPartial())
+        p.showTranscript(committed, queuedForPanel(), partial)
     }
 
     private fun renderTranscript() {
         val p = panel ?: return
-        p.showTranscript(committed, shownPartial())
+        p.showTranscript(committed, queuedForPanel(), partial)
         p.setUndoEnabled(undoStack.isNotEmpty())
     }
 
-    /** the sentence being recognized, after the ones still being translated ("…→") */
-    private fun shownPartial(): String {
-        val waiting = translations.waitingSources
-        if (waiting.isEmpty()) return partial
-        return waiting.joinToString("") { "$it→… " } + partial
+    /** the sentences not typed yet: a translated one as it will be typed, the others as spoken */
+    private fun queuedForPanel(): List<Pair<String, Boolean>> {
+        if (translations.isEmpty) return emptyList()
+        return translations.queued.map { q ->
+            // as commit() will type it: English text gets its punctuation fixed, a source doesn't
+            (if (q.translating || q.failed) q.text else TranslationQueue.englishText(q.text)) to q.translating
+        }
     }
 
     companion object {

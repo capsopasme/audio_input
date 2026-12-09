@@ -36,8 +36,23 @@ class TranslationQueue(private val sink: Sink) {
 
     val isEmpty: Boolean get() = items.isEmpty()
 
-    /** the sources still waiting, oldest first (shown dimmed while they are being translated) */
-    val waitingSources: List<String> get() = items.map { it.source }
+    /**
+     * A sentence not committed yet: [translating] while its translation is awaited ([text] is the
+     * source then), otherwise [text] is what will be committed once the sentences before it are
+     * (its translation, a text that needed none, or the source of a failed one: [failed]).
+     */
+    class Queued(val text: String, val translating: Boolean, val failed: Boolean = false)
+
+    /** the sentences not committed yet, oldest first, for the preview */
+    val queued: List<Queued>
+        get() = items.map { i ->
+            val r = i.result
+            when {
+                r != null -> Queued(r, translating = false)
+                i.failed -> Queued(i.source, translating = false, failed = true)
+                else -> Queued(i.source, translating = true)
+            }
+        }
 
     /** a sentence that needs no translation still has to wait for the ones before it */
     fun addVerbatim(text: String) {

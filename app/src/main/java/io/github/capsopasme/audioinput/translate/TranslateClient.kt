@@ -17,14 +17,20 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.util.Log
+import io.github.capsopasme.audioinput.R
 import io.github.capsopasme.audioinput.translate.TranslateProtocol as P
 
 /**
  * Client of the assistant's offline translator (capsopasme/Assistant, Hy-MT3 on the phone's CPU):
  * a Messenger connection to its TranslateBridgeService. Main thread only.
  *
- * Every request gets exactly one answer through [Listener]: the translation, or a failure (the
- * assistant isn't installed, has no model, refused, crashed, or took longer than [TIMEOUT_MS]).
+ * Every request gets exactly one answer through [Listener], always later (never from inside the
+ * call that made the request): the translation, or a failure (the assistant isn't installed, has
+ * no model, refused, crashed, or took longer than [TIMEOUT_MS]).
+ *
+ * Bound with BIND_IMPORTANT, like the assistant binds its own translator process: while the
+ * keyboard is on screen and waits for a sentence, the translator runs at the keyboard's priority
+ * (foreground CPUs) instead of whatever HyperOS gives a background app.
  */
 class TranslateClient(private val ctx: Context, private val listener: Listener) {
 
@@ -74,18 +80,21 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                // the assistant's process died: everything in flight is lost
+                // the assistant's process died: everything in flight is lost (the binding stays,
+                // the system starts the service again and reconnects)
                 service = null
-                failAllPending("crashed", "")
+                failAllPending("crashed", ctx.getString(R.string.translate_disconnected))
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                unbind()
-                failAllPending("crashed", "")
+                connectionLost()
             }
         }
         bound = try {
-            ctx.bindService(Intent().setComponent(ComponentName(pkg, SERVICE)), conn, Context.BIND_AUTO_CREATE)
+            ctx.bindService(
+                Intent().setComponent(ComponentName(pkg, SERVICE)), conn,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+            )
         } catch (e: SecurityException) {
             Log.w(TAG, "cannot bind the translator", e)
             false
@@ -112,15 +121,25 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
         try {
             s.send(m)
         } catch (_: RemoteException) {
-            service = null
-            failAllPending("crashed", "")
+            // not only a dead process (that one reconnects by itself): start over with a new
+            // binding, a connection that stays null would wait for nothing forever
+            connectionLost()
         }
+    }
+
+    private fun connectionLost() {
+        // answers first: unbind() forgets a pending status question
+        failAllPending("crashed", ctx.getString(R.string.translate_disconnected))
+        unbind()
     }
 
     private val statusTimeout = Runnable {
         val cb = statusCallback ?: return@Runnable
         statusCallback = null
-        cb(false, "")
+        // the question is no longer asked: don't send it once the connection comes
+        waiting.removeAll { it.what == P.MSG_STATUS }
+        // installed (else no binding), just not answering: HyperOS may not let it start
+        cb(false, ctx.getString(R.string.translate_no_answer))
     }
 
     /** is translation usable? [callback] gets (available, reason), within [STATUS_TIMEOUT_MS] */
@@ -147,12 +166,13 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
             return
         }
         pending[id] = text
+        // before sending: a send that fails at once clears it again
+        main.postDelayed(timeoutOf(id), TIMEOUT_MS)
         send(message(P.MSG_TRANSLATE, id) {
             putString(P.KEY_TEXT, text)
             putString(P.KEY_TARGET, target)
             putString(P.KEY_SOURCE, source)
         })
-        main.postDelayed(timeoutOf(id), TIMEOUT_MS)
     }
 
     private val timeouts = HashMap<Int, Runnable>()
@@ -193,6 +213,7 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
         }
     }
 
+    /** answers everything in flight with a failure, after the current call has returned */
     private fun failAllPending(status: String, message: String) {
         val ids = pending.keys.toList()
         pending.clear()
@@ -200,9 +221,13 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
         timeouts.clear()
         waiting.clear()
         main.removeCallbacks(statusTimeout)
-        statusCallback?.invoke(false, message)
+        val cb = statusCallback
         statusCallback = null
-        ids.forEach { listener.onTranslateFailed(it, status, message) }
+        if (cb == null && ids.isEmpty()) return
+        main.post {
+            cb?.invoke(false, message)
+            ids.forEach { listener.onTranslateFailed(it, status, message) }
+        }
     }
 
     fun unbind() {
@@ -219,6 +244,7 @@ class TranslateClient(private val ctx: Context, private val listener: Listener) 
     fun close() {
         pending.keys.toList().forEach { cancel(it) }
         unbind()
+        main.removeCallbacksAndMessages(null)
     }
 
     companion object {

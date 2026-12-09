@@ -82,6 +82,25 @@ class TranslationQueueTest {
     }
 
     @Test
+    fun previewShowsOnlyUntranslatedSentencesAsTranslating() {
+        val r = Recorder()
+        val q = TranslationQueue(r)
+        val a = q.add("第一句")
+        val b = q.add("第二句")
+        q.addVerbatim("OK")
+        q.onResult(b, "Second.")
+        val c = q.add("第三句")
+        q.onFailed(c)
+        val shown = q.queued
+        assertEquals(listOf("第一句", "Second.", "OK", "第三句"), shown.map { it.text })
+        assertEquals(listOf(true, false, false, false), shown.map { it.translating })
+        assertEquals(listOf(false, false, false, true), shown.map { it.failed })
+        q.onResult(a, "First.")
+        assertTrue(q.queued.isEmpty())
+        assertEquals(listOf("First." to true, "Second." to true, "OK" to true, "第三句" to false), r.committed)
+    }
+
+    @Test
     fun lateResultForUnknownIdIsIgnored() {
         val r = Recorder()
         val q = TranslationQueue(r)
