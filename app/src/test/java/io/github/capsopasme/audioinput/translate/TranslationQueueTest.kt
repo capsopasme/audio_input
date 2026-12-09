@@ -4,6 +4,9 @@
  */
 package io.github.capsopasme.audioinput.translate
 
+import io.github.capsopasme.audioinput.translate.TranslationQueue.Commit.ENGLISH
+import io.github.capsopasme.audioinput.translate.TranslationQueue.Commit.FAILED
+import io.github.capsopasme.audioinput.translate.TranslationQueue.Commit.ORIGINAL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,10 +15,10 @@ class TranslationQueueTest {
     private class Recorder : TranslationQueue.Sink {
         val sent = ArrayList<Pair<Int, String>>()
         val cancelled = ArrayList<Int>()
-        val committed = ArrayList<Pair<String, Boolean>>()
+        val committed = ArrayList<Pair<String, TranslationQueue.Commit>>()
         override fun send(id: Int, text: String) { sent += id to text }
         override fun cancel(id: Int) { cancelled += id }
-        override fun commit(text: String, translated: Boolean) { committed += text to translated }
+        override fun commit(text: String, kind: TranslationQueue.Commit) { committed += text to kind }
     }
 
     @Test
@@ -28,7 +31,7 @@ class TranslationQueueTest {
         assertTrue(r.committed.isEmpty())
         assertEquals(2, q.pending)
         q.onResult(a, "First.")
-        assertEquals(listOf("First." to true, "Second." to true), r.committed)
+        assertEquals(listOf("First." to ENGLISH, "Second." to ENGLISH), r.committed)
         assertTrue(q.isEmpty)
     }
 
@@ -40,7 +43,7 @@ class TranslationQueueTest {
         val b = q.add("再见")
         q.onFailed(a)
         q.onResult(b, "")  // empty answer counts as failed
-        assertEquals(listOf("你好" to false, "再见" to false), r.committed)
+        assertEquals(listOf("你好" to FAILED, "再见" to FAILED), r.committed)
     }
 
     @Test
@@ -48,12 +51,29 @@ class TranslationQueueTest {
         val r = Recorder()
         val q = TranslationQueue(r)
         q.addVerbatim("OK")
-        assertEquals(listOf("OK" to true), r.committed)
+        assertEquals(listOf("OK" to ENGLISH), r.committed)
         val a = q.add("明天见")
         q.addVerbatim("123")
         assertEquals(1, r.committed.size)
         q.onResult(a, "See you tomorrow.")
-        assertEquals(listOf("OK" to true, "See you tomorrow." to true, "123" to true), r.committed)
+        assertEquals(listOf("OK" to ENGLISH, "See you tomorrow." to ENGLISH, "123" to ENGLISH), r.committed)
+    }
+
+    @Test
+    fun originalWaitsForEarlierTranslations() {
+        // 中→英 switched off while a sentence is still being translated
+        val r = Recorder()
+        val q = TranslationQueue(r)
+        val a = q.add("第一句")
+        q.addOriginal("第二句")
+        assertTrue(r.committed.isEmpty())
+        assertEquals(listOf(true, false), q.queued.map { it.translating })
+        assertEquals(listOf(false, true), q.queued.map { it.original })
+        q.onResult(a, "First.")
+        assertEquals(listOf("First." to ENGLISH, "第二句" to ORIGINAL), r.committed)
+        assertTrue(q.isEmpty)
+        q.addOriginal("第三句")  // nothing ahead of it: straight in
+        assertEquals("第三句" to ORIGINAL, r.committed.last())
     }
 
     @Test
@@ -76,7 +96,7 @@ class TranslationQueueTest {
         val b = q.add("二")
         q.onResult(b, "Two")
         q.failAll()
-        assertEquals(listOf("一" to false, "Two" to true), r.committed)
+        assertEquals(listOf("一" to FAILED, "Two" to ENGLISH), r.committed)
         assertEquals(listOf(a), r.cancelled)
         assertTrue(q.isEmpty)
     }
@@ -97,7 +117,7 @@ class TranslationQueueTest {
         assertEquals(listOf(false, false, false, true), shown.map { it.failed })
         q.onResult(a, "First.")
         assertTrue(q.queued.isEmpty())
-        assertEquals(listOf("First." to true, "Second." to true, "OK" to true, "第三句" to false), r.committed)
+        assertEquals(listOf("First." to ENGLISH, "Second." to ENGLISH, "OK" to ENGLISH, "第三句" to FAILED), r.committed)
     }
 
     @Test
